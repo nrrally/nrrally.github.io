@@ -1048,8 +1048,8 @@ Hash-route results/profiles/guide topics are not reliably separate Google landin
 fixing that needs a separately approved routing/hosting approach, not sitemap entries.
 
 The supplied Northern Regions logo is used in the public, admin and static-document
-headers at its source dimensions; the light rectangle is retained in dark mode. The local
-favicon candidate uses a square crop of the same image, `assets/nr-logo-favicon.png`,
+headers at its source dimensions; the light rectangle is retained in dark mode. The
+favicon release uses a square crop of the same image, `assets/nr-logo-favicon.png`,
 in all four shells. The previous SVG and PNG remain in the repository for rollback.
 Restore the old icon links in all four shells if reverting the candidate. The new filename
 avoids stale icon caches; already-open tabs may retain their old icons. The authorized

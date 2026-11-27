@@ -31,7 +31,7 @@ Do not put private History identifiers, account identities, property IDs or back
 This is a human/agent release invariant, not a pre-push hook or CI gate. A failed check
 must be addressed; there is no automation that can infer approvals or certify private recovery.
 
-## Northern Regions logo favicon (authorized branch push)
+## Northern Regions logo favicon (authorized main release)
 
 All four HTML shells now point to `assets/nr-logo-favicon.png`, a 192px square crop
 of the supplied `assets/official-logo.jpg`, instead of the original SVG and PNG icon
@@ -39,15 +39,17 @@ hints. A new filename avoids reusing the old favicon cache. The old assets remai
 rollback; revert the four icon links together. Existing tabs may retain the prior icon.
 This is presentation-only: no data, Firebase, scoring, provider configuration, guide
 edition or shared runtime cache versions change; there is no data migration. On 2026-11-27
-the user authorized a push of this change. The intended destination is the feature branch
-`mimullan-microsoft-nrrally-favicon`, based on `origin/main` at
-`809b4d63ed62f23776096995bac9ff9cb187ff87`. No PR, main-branch push or deployment
-is authorized. Browser and search-engine favicon refresh timing is outside site control.
+the user authorized a feature-branch push and subsequently requested merging into main.
+The intended destination is `origin/main`, based on
+`809b4d63ed62f23776096995bac9ff9cb187ff87`, with Pages deployment from main.
+No database or provider change is authorized. Browser and search-engine favicon refresh
+timing is outside site control.
 An isolated browser check decoded the icon and verified each shell's resolved icon path;
 the 16px crop was inspected. Node and Playwright were unavailable, so the existing Node
 and full public/admin browser regression suites were not run. Those checks did not contact
-live services. Before this push, Pages was configured to publish `main`, and its last
-successful build was for the base SHA above; a feature-branch push does not deploy the site.
+live services. Before the main push, Pages was configured to publish `main`, and its last
+successful build was for the base SHA above. Verify the exact deployed SHA and public assets
+after the push; this record alone does not establish a successful deployment.
 
 ## Provisional results scoring (authorized code-only follow-on)
 
