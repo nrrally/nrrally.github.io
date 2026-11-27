@@ -960,8 +960,9 @@ The deployment tree itself is the static site. Node is a developer/test dependen
 | `assets/analytics.js` | Validated published settings, global-default startup suppression, sanitized manual views, persistent opt-out |
 | `assets/firebase-config.js` | Public project connection identifiers; preserve installed config, never substitute another project by guess |
 | `assets/styles.css`, `admin.css`, `rally-notice.css` | Responsive light/dark/print styling, original identity and yellow event notice |
-| `assets/official-logo.jpg` | User-supplied Northern Regions header logo; does not replace the site's NR SVG or PNG favicons |
-| `assets/brand.svg`, `track-motif.svg`, `favicon.png` | Original static identity/artwork and NR favicon assets, not competitor photos |
+| `assets/official-logo.jpg` | User-supplied Northern Regions header logo and source of the local favicon crop |
+| `assets/nr-logo-favicon.png` | Square 192px crop of the supplied logo used by all four local HTML shells |
+| `assets/brand.svg`, `track-motif.svg`, `favicon.png` | Original static identity/artwork and former favicon assets, not competitor photos |
 | `CNAME`, `.nojekyll`, `.gitignore` | Custom domain, unbuilt Pages serving and private-data exclusion conventions |
 | `robots.txt`, `sitemap.xml` | Crawl discovery for the canonical root/privacy/disclaimer only; admin remains crawlable so its HTML `noindex` can be read |
 | `tools/load.js`, `validate.js`, `report.js` | Read a privately held app backup; validate dataset and enumerate overrides/notes |
@@ -1047,11 +1048,13 @@ Hash-route results/profiles/guide topics are not reliably separate Google landin
 fixing that needs a separately approved routing/hosting approach, not sitemap entries.
 
 The supplied Northern Regions logo is used in the public, admin and static-document
-headers at its source dimensions; the light rectangle is retained in dark mode. It is
-not a favicon. All HTML shells continue to use the original `brand.svg` and `favicon.png`
-NR icons. The logo file is a user-provided asset, not a change to the site's original
-favicon/identity artwork. The authorized competition-display release coordinates cache
-query versions as `competition-1` across index, admin, disclaimer and privacy; its base
+headers at its source dimensions; the light rectangle is retained in dark mode. The local
+favicon candidate uses a square crop of the same image, `assets/nr-logo-favicon.png`,
+in all four shells. The previous SVG and PNG remain in the repository for rollback.
+Restore the old icon links in all four shells if reverting the candidate. The new filename
+avoids stale icon caches; already-open tabs may retain their old icons. The authorized
+competition-display release coordinates cache query versions as `competition-1` across
+index, admin, disclaimer and privacy; its base
 release used `rallyesport-12`. This does not establish a deployed version; see the release
 ledger. Existing tabs do not upgrade automatically. These favicon hints do not guarantee indexing,
 ranking, site-name selection or display; recrawling can take days or weeks.

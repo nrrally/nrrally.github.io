@@ -44,13 +44,13 @@ test('crawl discovery lists only canonical public documents and permits admin no
   assert.match(read(path.join('admin', 'index.html')), /<meta name="robots" content="noindex, nofollow">/);
 });
 
-test('all shells advertise the square raster fallback and retain the original SVG favicon', () => {
+test('all shells advertise the square logo favicon without the old SVG icon', () => {
   for (const file of [...pages, path.join('admin', 'index.html')]) {
     const html = read(file), prefix = file === path.join('admin', 'index.html') ? '../' : '';
-    assert.ok(html.includes('<link rel="icon" type="image/png" sizes="192x192" href="' + prefix + 'assets/favicon.png">'));
-    assert.ok(html.includes('<link rel="icon" type="image/svg+xml" sizes="any" href="' + prefix + 'assets/brand.svg">'));
+    const icons = html.match(/<link\b[^>]*rel="icon"[^>]*>/g) || [];
+    assert.deepEqual(icons, ['<link rel="icon" type="image/png" sizes="192x192" href="' + prefix + 'assets/nr-logo-favicon.png">'], file);
   }
-  const png = fs.readFileSync(path.join(repo, 'assets', 'favicon.png'));
+  const png = fs.readFileSync(path.join(repo, 'assets', 'nr-logo-favicon.png'));
   assert.deepEqual(png.subarray(0, 8), Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
   assert.equal(png.readUInt32BE(16), 192);
   assert.equal(png.readUInt32BE(20), 192);

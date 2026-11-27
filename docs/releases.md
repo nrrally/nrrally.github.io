@@ -31,6 +31,24 @@ Do not put private History identifiers, account identities, property IDs or back
 This is a human/agent release invariant, not a pre-push hook or CI gate. A failed check
 must be addressed; there is no automation that can infer approvals or certify private recovery.
 
+## Northern Regions logo favicon (authorized branch push)
+
+All four HTML shells now point to `assets/nr-logo-favicon.png`, a 192px square crop
+of the supplied `assets/official-logo.jpg`, instead of the original SVG and PNG icon
+hints. A new filename avoids reusing the old favicon cache. The old assets remain for
+rollback; revert the four icon links together. Existing tabs may retain the prior icon.
+This is presentation-only: no data, Firebase, scoring, provider configuration, guide
+edition or shared runtime cache versions change; there is no data migration. On 2026-11-27
+the user authorized a push of this change. The intended destination is the feature branch
+`mimullan-microsoft-nrrally-favicon`, based on `origin/main` at
+`809b4d63ed62f23776096995bac9ff9cb187ff87`. No PR, main-branch push or deployment
+is authorized. Browser and search-engine favicon refresh timing is outside site control.
+An isolated browser check decoded the icon and verified each shell's resolved icon path;
+the 16px crop was inspected. Node and Playwright were unavailable, so the existing Node
+and full public/admin browser regression suites were not run. Those checks did not contact
+live services. Before this push, Pages was configured to publish `main`, and its last
+successful build was for the base SHA above; a feature-branch push does not deploy the site.
+
 ## Provisional results scoring (authorized code-only follow-on)
 
 Explicitly provisional RS classifications use normal points calculations and contribute

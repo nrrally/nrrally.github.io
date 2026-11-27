@@ -368,7 +368,7 @@ async function main() {
       assert.equal(await page.locator('meta[name="robots"]').count(), 0);
       assert.equal(await page.locator('[itemscope][itemtype="https://schema.org/WebSite"]').count(), 1);
       assert.equal(await page.locator('meta[itemprop="name"]').getAttribute('content'), 'Northern Regions Rally');
-      assert.equal(await page.locator('link[rel="icon"][type="image/png"]').getAttribute('href'), 'assets/favicon.png');
+      assert.equal(await page.locator('link[rel="icon"][type="image/png"]').getAttribute('href'), 'assets/nr-logo-favicon.png');
       assert.deepEqual(await page.locator('.brand-mark').evaluate(async img => { await img.decode(); return [img.getAttribute('src'), img.naturalWidth, img.naturalHeight]; }),
         ['assets/official-logo.jpg', 270, 143]);
       assert.equal(await page.locator('.site-disclosure').count(), 1);

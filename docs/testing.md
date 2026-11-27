@@ -1,5 +1,12 @@
 # Testing
 
+## Northern Regions logo favicon (local candidate)
+
+Run `node --test tools\tests\seo.test.js` to check all four shells advertise only
+the new 192px PNG and that its dimensions are correct. The existing public and admin
+browser suites also assert their respective icon paths. The icon is a square crop of
+`assets/official-logo.jpg`; inspect it at browser-tab size as well as full size.
+
 ## Admin classification PDF (release candidate)
 
 `node --test tools/tests/classification-pdf.test.js` checks published source timing,
