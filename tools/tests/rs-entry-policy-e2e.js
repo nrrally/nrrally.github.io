@@ -1,4 +1,4 @@
-/* Synthetic-only public/admin policy regression. All provider traffic is intercepted. */
+/* Synthetic-only classic public/admin policy regression. All provider traffic is intercepted. */
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -143,7 +143,7 @@ async function main() {
     await page.clock.setFixedTime(new Date('2026-11-17T10:00:00Z'));
     page.on('pageerror', error => errors.push(error.message));
     async function visit(hash, admin = false) {
-      await page.goto(base + (admin ? '/admin/index.html' : '/index.html') + hash);
+      await page.goto(base + (admin ? '/admin/index.html' : '/legacy.html') + hash);
       await page.locator(admin ? '.adm-main h1' : '.site-header').waitFor();
       if (admin) {
         await page.evaluate(value => { location.hash = value; }, hash);

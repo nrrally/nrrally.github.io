@@ -214,7 +214,8 @@
       });
     });
     if (y > height - 70) { doc.addPage(); header(); y = 90; }
-    doc.setFont('helvetica', 'bold'); doc.setFontSize(10); doc.text('Original signed by Officials', margin, y + 4);
+    doc.setFont('helvetica', 'bold'); doc.setFontSize(10);
+    doc.text(data.syntheticFixture === true ? 'SYNTHETIC FIXTURE - NOT OFFICIAL' : 'Original signed by Officials', margin, y + 4);
     var count = doc.internal.getNumberOfPages();
     for (var page = 1; page <= count; page++) {
       doc.setPage(page); doc.setFont('helvetica', 'normal'); doc.setFontSize(7); doc.setTextColor(100, 110, 125);

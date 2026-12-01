@@ -42,6 +42,155 @@
   function normName(n) { return String(n || '').replace(/[_\s]+/g, ' ').trim(); }
   function keyName(n) { return normName(n).normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase(); }
   function normClass(c) { return String(c || '').replace(/\s+/g, '').toUpperCase(); }
+  function pointsGcd(a, b) {
+    if (a < 0) a = -a;
+    if (b < 0) b = -b;
+    while (b) { var remainder = a % b; a = b; b = remainder; }
+    return a || BigInt(1);
+  }
+  function rational(num, den) {
+    if (den === undefined) den = BigInt(1);
+    if (den === BigInt(0)) throw new Error('A points denominator cannot be zero.');
+    if (den < 0) { num = -num; den = -den; }
+    var divisor = pointsGcd(num, den);
+    return { num: num / divisor, den: den / divisor };
+  }
+  function parsePoints(value, options) {
+    options = options || {};
+    if (value === null || value === undefined || value === '') return null;
+    if (typeof value !== 'string' && typeof value !== 'number') throw new Error('Points must be a decimal or fraction.');
+    var text = String(value).trim();
+    var fraction = (options.derived ? /^(-?\d{1,128})\/([1-9]\d{0,127})$/ :
+      /^(-?\d{1,15})\/([1-9]\d{0,14})$/).exec(text);
+    if (fraction) return rational(BigInt(fraction[1]), BigInt(fraction[2]));
+    var decimal = (options.derived ? /^(-?)(\d{1,128})(?:\.(\d{1,12}))?$/ :
+      /^(-?)(\d{1,15})(?:\.(\d{1,9}))?$/).exec(text);
+    if (!decimal) throw new Error('Points must be a decimal or fraction with at most nine decimal places.');
+    var scale = BigInt(10) ** BigInt((decimal[3] || '').length);
+    var num = BigInt(decimal[2]) * scale + BigInt(decimal[3] || '0');
+    return rational(decimal[1] ? -num : num, scale);
+  }
+  function addPoints(a, b) {
+    return rational(a.num * b.den + b.num * a.den, a.den * b.den);
+  }
+  function multiplyPoints(a, b) {
+    return rational(a.num * b.num, a.den * b.den);
+  }
+  function roundPoints(value, places, mode) {
+    if (!Number.isInteger(places) || places < 0 || places > 9) throw new Error('Rounding places must be between 0 and 9.');
+    if (mode !== 'half-up' && mode !== 'truncate') throw new Error('Unsupported rounding mode.');
+    var scale = BigInt(10) ** BigInt(places), negative = value.num < 0;
+    var numerator = (negative ? -value.num : value.num) * scale, quotient = numerator / value.den;
+    if (mode === 'half-up' && numerator % value.den * BigInt(2) >= value.den) quotient++;
+    return rational(negative ? -quotient : quotient, scale);
+  }
+  function formatPoints(value) {
+    if (value === null || value === undefined) return null;
+    var negative = value.num < 0, numerator = negative ? -value.num : value.num;
+    var whole = numerator / value.den, remainder = numerator % value.den, decimal = '';
+    for (var i = 0; remainder && i < 12; i++) {
+      remainder *= BigInt(10);
+      decimal += String(remainder / value.den);
+      remainder %= value.den;
+    }
+    if (remainder) return value.num + '/' + value.den;
+    decimal = decimal.replace(/0+$/, '');
+    return (negative ? '-' : '') + whole + (decimal ? '.' + decimal : '');
+  }
+  function validateSimpleScoring(policy) {
+    var errors = [];
+    if (!policy || typeof policy !== 'object' || Array.isArray(policy) ||
+        policy.kind !== 'simple-v1' ||
+        Object.keys(policy).some(function (key) {
+          return ['kind', 'classScale', 'overallScale', 'classScales'].indexOf(key) < 0;
+        })) return ['The simple points profile has an unsupported format.'];
+    function scale(value, label) {
+      if (!Array.isArray(value) || value.length > 500) { errors.push(label + ' must be a points list.'); return; }
+      value.forEach(function (item) {
+        try {
+          var parsed = typeof item === 'string' ? parsePoints(item) : null;
+          if (!parsed || parsed.num < 0) errors.push(label + ' contains invalid points.');
+        } catch (error) {
+          errors.push(label + ' contains invalid points.');
+        }
+      });
+    }
+    scale(policy.classScale, 'Class points');
+    scale(policy.overallScale, 'Overall points');
+    if (!policy.classScales || typeof policy.classScales !== 'object' || Array.isArray(policy.classScales) ||
+        Object.keys(policy.classScales).length > 500) errors.push('Class-specific points must be a class-to-scale map.');
+    else Object.keys(policy.classScales).forEach(function (cls) {
+      if (!cls || cls.length > 80 || cls !== normClass(cls) ||
+          /[\u0000-\u001f\u007f]/.test(cls) || /^(?:__proto__|prototype|constructor)$/i.test(cls))
+        errors.push('A class-specific points key is invalid.');
+      else scale(policy.classScales[cls], 'Points for ' + cls);
+    });
+    return errors;
+  }
+  function simplePointsAwards(rows, policy) {
+    if (!Array.isArray(rows) || !policy || policy.kind !== 'simple-v1')
+      throw new Error('A supported simple points profile and classification are required.');
+    var supported = ['active', 'unknown', 'classified', 'DNF', 'DNS', 'DSQ', 'withdrawn', 'TEST'];
+    if (rows.some(function (row) { return !row || supported.indexOf(row.status) < 0; }))
+      throw new Error('The classification contains an unsupported status.');
+    function validOrder(value) {
+      return typeof value === 'bigint' && value >= 0 ||
+        typeof value === 'number' && Number.isFinite(value) && value >= 0;
+    }
+    function classOrder(row) {
+      return row.classOrder === undefined ? row.order : row.classOrder;
+    }
+    function disabled(scale) {
+      return Array.isArray(scale) && scale.length > 0 && scale.every(function (value) {
+        return /^-?0+(?:\.0+|\/[1-9]\d*)?$/.test(String(value));
+      });
+    }
+    function award(scale, tail, rank) {
+      if (disabled(scale)) return '0';
+      return !Array.isArray(scale) ? null : rank <= scale.length ? scale[rank - 1] : tail;
+    }
+    var incomplete = rows.some(function (row) {
+      return row.status === 'active' || row.status === 'unknown' ||
+        row.status === 'classified' && (!validOrder(row.order) || !validOrder(classOrder(row)));
+    });
+    var classified = rows.filter(function (row) { return row.status === 'classified' && validOrder(row.order); });
+    return rows.map(function (row) {
+      function held(reason) { return { classAward: null, overallAward: null, reason: reason }; }
+      if (row.status !== 'classified' || !validOrder(row.order))
+        return held('This entry is not classified with complete timing.');
+      if (incomplete) return held('The classification is incomplete.');
+      var cls = normClass(row.className);
+      if (!cls || classified.some(function (other) { return classOrder(other) <= classOrder(row) && !normClass(other.className); }))
+        return held('A classification class is missing.');
+      var peers = classified.filter(function (other) { return normClass(other.className) === cls; });
+      var classScale = policy.classScales && Object.prototype.hasOwnProperty.call(policy.classScales, cls) ?
+        policy.classScales[cls] : policy.classScale;
+      var classRank = 1 + peers.filter(function (other) { return classOrder(other) < classOrder(row); }).length;
+      var overallRank = 1 + classified.filter(function (other) { return other.order < row.order; }).length;
+      var classTied = !disabled(classScale) && peers.some(function (other) {
+        return other !== row && classOrder(other) <= classOrder(row) && classOrder(other) >= classOrder(row);
+      });
+      var overallTied = !disabled(policy.overallScale) && classified.some(function (other) {
+        return other !== row && other.order <= row.order && other.order >= row.order;
+      });
+      if (policy.tiePolicy !== 'shared' && (classTied || overallTied))
+        return held('A tied finishing position needs a decision.');
+      var classAward = award(classScale, policy.classTail, classRank);
+      var overallAward = award(policy.overallScale, policy.overallTail, overallRank);
+      if (classAward == null || overallAward == null)
+        return held('Points for this finishing place are not configured.');
+      return { classAward: classAward, overallAward: overallAward, reason: '' };
+    });
+  }
+  function simplePointsScores(rows, policy) {
+    return simplePointsAwards(rows, policy).map(function (award) {
+      if (award.reason) return { class: null, overall: null, total: null, reason: award.reason };
+      var c = parsePoints(award.classAward), o = parsePoints(award.overallAward);
+      if (c === null || o === null)
+        return { class: null, overall: null, total: null, reason: 'Points for this finishing place are not configured.' };
+      return { class: formatPoints(c), overall: formatPoints(o), total: formatPoints(addPoints(c, o)), reason: '' };
+    });
+  }
   // Synchronous SHA-256 (FIPS 180-4); the engine is shared by browsers and Node.
   function sha256(text) {
     var bytes = [], i, j;
@@ -92,6 +241,13 @@
     }
     return h.map(function (value) { return ('00000000' + value.toString(16)).slice(-8); }).join('');
   }
+  function hasClassificationProvenance(source) {
+    if (!source || typeof source !== 'object' || Array.isArray(source) ||
+      Object.prototype.hasOwnProperty.call(source, 'manualEntry') && source.manualEntry !== true) return false;
+    return source.manualEntry === true || ['file', 'url', 'description'].some(function (key) {
+      return typeof source[key] === 'string' && !!source[key].trim();
+    });
+  }
   function rallyeSportClassOrderDigest(result) {
     if (!result || typeof result !== 'object' || !result.source || typeof result.source !== 'object' ||
       Array.isArray(result.source) || !Array.isArray(result.entries)) return null;
@@ -127,22 +283,42 @@
             ['times', 'stagePos', 'notes'].map(function (key) { return field(entry, key, scalar); })
           ];
         })];
+      if (Object.prototype.hasOwnProperty.call(result.source, 'manualEntry')) {
+        if (result.source.manualEntry !== true) return null;
+        canonical.push(['manual-entry-v1', true]);
+      }
       if (result.timingCalculation !== undefined) canonical.push(['raw-timing-v1',
         [result.timingCalculation.version, result.timingCalculation.precision, result.timingCalculation.finalTimes],
         result.entries.map(function (entry) {
           var identity = entry.identityReview || entry.publicIdentity || {};
           return [identity.driverId || '', identity.codriverId || '', rallyeSportEventRS0(entry)];
         })]);
+      if (result.timingCalculation && result.timingCalculation.version >= 2) {
+        var source = result.timingCalculation;
+        canonical.push(['corrected-timing-source-v2', source.sourceStatus,
+          source.sourceStages.map(function (stage) { return [stage.id, stage.label]; }),
+          source.sourceEntries.map(function (entry) {
+            return [entry.car, entry.status, entry['class'], entry.times, entry.penalty];
+          })]);
+        if (source.version >= 3) canonical.push(['timing-programme-stages-v3',
+          source.programmeStages.map(function (stage) { return [stage.id, stage.label]; })]);
+        if (source.version === 4) canonical.push(['independent-stage-observations-v4',
+          source.addedStageObservations, source.addedEntries || []]);
+        if (source.version === 5) canonical.push(['independent-crew-observations-v5',
+          source.addedStageObservations || [], source.addedEntries || []]);
+        if (source.linked) canonical.push(['linked-nr-timing-v1', source.linked.stages.map(function (stage) {
+          return [stage.rsStageId, stage.nrStage];
+        }), source.linked.entries.map(function (entry) { return [entry.rsCar, entry.nrCar]; }),
+        source.linked.cancelledNrStages]);
+      }
       return 'sha256:' + sha256(JSON.stringify(canonical));
     } catch (e) { return null; }
   }
   function currentFinalityDigest(result, mode) {
     if (!result || ['id', 'title', 'status'].some(function (key) {
       return typeof result[key] !== 'string' || !result[key].trim();
-    }) || !result.source || typeof result.source !== 'object' || Array.isArray(result.source) ||
-      !['file', 'url', 'description'].some(function (key) {
-        return typeof result.source[key] === 'string' && !!result.source[key].trim();
-      }) || !Array.isArray(result.entries) || !result.entries.length) return null;
+    }) || !hasClassificationProvenance(result.source) ||
+      !Array.isArray(result.entries) || !result.entries.length) return null;
     if (mode === 'rs') return rallyeSportClassOrderDigest(result);
     if (mode !== 'nr') return null;
     function canonical(value) {
@@ -161,6 +337,7 @@
       ['id', 'title', 'status', 'source', 'notes', 'stages', 'entries', 'extraStarts'].forEach(function (key) {
         snapshot.push(Object.prototype.hasOwnProperty.call(result, key) ? [key, canonical(result[key])] : [key]);
       });
+      if (result.timingSource !== undefined) snapshot.push(['timingSource', canonical(result.timingSource)]);
       return 'sha256:' + sha256(JSON.stringify(snapshot));
     } catch (e) { return null; }
   }
@@ -212,7 +389,7 @@
     if (!digest || review.digest !== digest) return unavailable('Class-order review is stale or source is malformed.');
     if (['id', 'eventId', 'title', 'status'].some(function (key) { return typeof result[key] !== 'string' || !result[key].trim(); }) ||
       ['file', 'url', 'description'].some(function (key) { return result.source[key] != null && typeof result.source[key] !== 'string'; }) ||
-      !['file', 'url', 'description'].some(function (key) { return typeof result.source[key] === 'string' && !!result.source[key].trim(); })) {
+      !hasClassificationProvenance(result.source)) {
       return unavailable('Source identity or printed status is missing.');
     }
     if (!result.entries.length) return unavailable('Classification has no rows.');
@@ -488,6 +665,12 @@
   function buildSeason(opts) {
     var season = opts.season, roundsById = opts.rounds || {}, pidx = peopleIndex(opts.people);
     var scale = season.pointsScale || { overall: [], cls: [] };
+    if (season.simpleScoring !== undefined && validateSimpleScoring(season.simpleScoring).length)
+      throw new Error('The simple points profile is invalid.');
+    var nrPointsUnconfigured = opts.nrPointsUnconfigured === true ||
+      opts.publicProjection === true && season.nrPointsUnconfigured === true;
+    var simple = season.simpleScoring && season.simpleScoring.kind === 'simple-v1' ? season.simpleScoring :
+      nrPointsUnconfigured ? { kind: 'simple-v1', classScale: [], overallScale: [], classScales: {} } : null;
     var classOnly = {};
     (season.classes || []).forEach(function (c) { if (c.classOnly) classOnly[c.id] = true; });
     var classMap = (season.classMap && season.classMap.drivers) || {};
@@ -508,7 +691,7 @@
         var cdrv = credit.driver ? pidx.resolve(credit.driver) : drv;
         var cco = credit.codriver ? pidx.resolve(credit.codriver) : co;
         var pcl = normClass(r['class']);
-        var cls = r.scoredClass ? normClass(r.scoredClass) : (classMap[cdrv.id] || pcl);
+        var cls = r.scoredClass ? normClass(r.scoredClass) : (simple ? pcl : (classMap[cdrv.id] || pcl));
         var notes = [];
         if (credit.why) notes.push(credit.why);
         if (cls !== pcl) notes.push('Printed class ' + pcl + '; scored as ' + cls + (r.scoredClass ? '.' : ' to match the class used in the championship standings.'));
@@ -519,7 +702,8 @@
         while (sp.length < S.length) sp.push(null);
         var status = r.status || 'classified';
         return {
-          car: String(r.car), status: status, pos: status === 'classified' ? +r.pos : null,
+          car: String(r.car), status: status, pos: status === 'classified' &&
+            (!simple || Number.isInteger(r.pos) && r.pos > 0) ? +r.pos : null,
           driver: drv.name, codriver: co.name, driverId: drv.id, codriverId: co.id,
           driverKnown: !!drv.known, codriverKnown: !!co.known, driverAmbiguous: !!drv.ambiguous, codriverAmbiguous: !!co.ambiguous,
           champDriver: cdrv.name, champCodriver: cco.name, champDriverId: cdrv.id, champCodriverId: cco.id,
@@ -543,6 +727,15 @@
         if (e.status === 'DNF') { e.points = { overall: 0, cls: 0, total: 0 }; e.classPos = null; }
         if (e.status === 'DNS') { e.points = null; e.classPos = null; }
       });
+      if (simple) {
+        var awards = simplePointsScores(ents.map(function (e) {
+          return { status: e.status, className: e.cls, order: e.pos };
+        }), simple);
+        ents.forEach(function (e, i) {
+          var award = awards[i];
+          e.points = { overall: award.overall, cls: award.class, total: award.total, reason: award.reason };
+        });
+      }
       // progression
       var labels = S.concat(['Final']);
       var prog = {};
@@ -594,7 +787,7 @@
       function row(id, name) { return table[id] || (table[id] = { id: id, name: name, rounds: {}, classes: {} }); }
       rounds.forEach(function (rd) {
         rd.entries.forEach(function (e) {
-          if (e.status === 'DNS') return;
+          if (e.status === 'DNS' && !simple) return;
           if (role === 'codriver' && e.noCreditCodriver) return;
           var id = role === 'driver' ? e.champDriverId : e.champCodriverId, name = role === 'driver' ? e.champDriver : e.champCodriver;
           if (!id) return;
@@ -606,23 +799,42 @@
           var id = role === 'driver' ? x.driverId : x.codriverId, name = role === 'driver' ? x.driver : x.codriver;
           if (!id) return;
           var r = row(id, name);
-          r.rounds[rd.id] = { car: x.car, status: 'DNF', pos: null, classPos: null, cls: x.cls, o: 0, c: 0, pts: 0, msaOnly: true };
+          r.rounds[rd.id] = { car: x.car, status: 'DNF', pos: null, classPos: null, cls: x.cls,
+            o: simple ? null : 0, c: simple ? null : 0, pts: simple ? null : 0, msaOnly: true };
           r.classes[x.cls] = 1;
         });
       });
       var map = role === 'driver' ? classMap : coClassMap;
       var out = Object.keys(table).map(function (k) {
         var r = table[k];
-        r.total = 0; Object.keys(r.rounds).forEach(function (id) { r.total += r.rounds[id].pts; });
-        r.starts = Object.keys(r.rounds).length;
-        r.eligible = r.starts >= (season.minStarts || 0);
+        if (simple) {
+          var total = rational(BigInt(0)), held = false;
+          Object.keys(r.rounds).forEach(function (id) {
+            var value = parsePoints(r.rounds[id].pts, { derived: true });
+            if (value === null) held = true;
+            else total = addPoints(total, value);
+          });
+          r.total = held ? null : formatPoints(total);
+        } else {
+          r.total = 0; Object.keys(r.rounds).forEach(function (id) { r.total += r.rounds[id].pts; });
+        }
+        r.starts = Object.keys(r.rounds).filter(function (id) {
+          return !simple || r.rounds[id].status !== 'DNS';
+        }).length;
+        r.eligible = simple ? true : r.starts >= (season.minStarts || 0);
         var lastId = null; rounds.forEach(function (rd) { if (r.rounds[rd.id]) lastId = rd.id; });
-        r.cls = map[r.id] || (lastId ? r.rounds[lastId].cls : '');
+        r.cls = simple ? (lastId ? r.rounds[lastId].cls : '') : map[r.id] || (lastId ? r.rounds[lastId].cls : '');
         r.classes = Object.keys(r.classes).sort();
         r.finishes = Object.keys(r.rounds).map(function (id) { return r.rounds[id].pos; }).filter(function (p) { return p; }).sort(function (a, b) { return a - b; });
         return r;
       });
       out.sort(function (a, b) {
+        if (simple) {
+          if (a.total === null || b.total === null) return a.total === b.total ? a.name.localeCompare(b.name) : a.total === null ? 1 : -1;
+          var ap = parsePoints(a.total, { derived: true }), bp = parsePoints(b.total, { derived: true });
+          var difference = bp.num * ap.den - ap.num * bp.den;
+          return difference > 0 ? 1 : difference < 0 ? -1 : a.name.localeCompare(b.name);
+        }
         if (a.eligible !== b.eligible) return a.eligible ? -1 : 1;
         if (b.total !== a.total) return b.total - a.total;
         var positions = Array.from(new Set(a.finishes.concat(b.finishes))).sort(function (x, y) { return x - y; });
@@ -632,7 +844,12 @@
         }
         return a.name < b.name ? -1 : a.name > b.name ? 1 : 0;
       });
-      out.forEach(function (r, i) { r.rank = i + 1; });
+      out.forEach(function (r, i) {
+        if (!simple) r.rank = i + 1;
+        else if (out.some(function (item) { return item.total === null; }) ||
+          out.some(function (item) { return item !== r && item.total === r.total; })) r.rank = null;
+        else r.rank = i + 1;
+      });
       return out;
     }
 
@@ -660,7 +877,7 @@
       rd.extraStarts.forEach(function (x) {
         [[x.driverId, x.driver, 'driver', x.codriver], [x.codriverId, x.codriver, 'co-driver', x.driver]].forEach(function (c) {
           if (!c[0]) return;
-          person(c[0], c[1]).apps.push({ r: rd.id, car: x.car, role: null, credited: c[2], partner: c[3], cls: x.cls, vehicle: null, status: 'DNF', pos: null, classPos: null, pts: 0, msaOnly: true });
+          person(c[0], c[1]).apps.push({ r: rd.id, car: x.car, role: null, credited: c[2], partner: c[3], cls: x.cls, vehicle: null, status: 'DNF',           pos: null, classPos: null, pts: simple ? null : 0, msaOnly: true });
         });
       });
     });
@@ -700,9 +917,17 @@
         }) } : null;
     });
 
-    return {
+    var displayClasses = season.classes || [];
+    if (simple) {
+      displayClasses = displayClasses.map(function (item) { return Object.assign({}, item, { classOnly: false }); });
+      rounds.forEach(function (round) { round.entries.forEach(function (entry) {
+        if (entry.cls && !displayClasses.some(function (item) { return normClass(item.id) === entry.cls; }))
+          displayClasses.push({ id: entry.cls, desc: '', classOnly: false });
+      }); });
+    }
+    return Object.assign({
       year: season.year, championship: season.championship, status: season.status || '', minStarts: season.minStarts,
-      pointsScale: scale, classes: season.classes || [], events: season.events || [], rounds: rounds,
+      pointsScale: scale, classes: displayClasses, events: season.events || [], rounds: rounds,
       standings: { drivers: standings('driver'), codrivers: standings('codriver') },
       people: Object.keys(people).map(function (k) { return people[k]; }).sort(function (a, b) { return a.name < b.name ? -1 : 1; }),
       msa: season.msa || null, documents: season.documents || [], notes: season.notes || [],
@@ -712,14 +937,25 @@
       calendar: (season.rounds || []).map(function (m, i) {
         return { id: m.id, n: i + 1, eventId: m.eventId, day: m.day || '', date: m.date || '', hasResults: !!roundsById[m.id] };
       })
-    };
+    }, simple ? { simpleScoring: simple } : {}, nrPointsUnconfigured ? { nrPointsUnconfigured: true } : {});
   }
 
   /* ---------------------------------------------------------- RallyeSport layer */
   function buildRallyeSport(raw, people, season, publicProjection) {
     var idx = peopleIndex(people), data = raw || { events: [], results: [] };
     var scoring;
-    if (!raw) {
+    if (raw && data.simpleScoring !== undefined && publicProjection) {
+      try {
+        var recalculated = calculateSimpleRallyeSportScoring(data, people);
+        scoring = data.scoring && JSON.stringify(data.scoring) === JSON.stringify(recalculated) ? data.scoring : {
+          status: 'invalid', reason: 'Published simple scoring does not match the classifications and points profile.',
+          results: [], standings: null, provisionalStandings: null
+        };
+      } catch (error) {
+        scoring = { status: 'invalid', reason: 'The published simple scoring profile or classification is invalid.',
+          results: [], standings: null, provisionalStandings: null };
+      }
+    } else if (!raw) {
       scoring = calculateRallyeSportScoring(data, season, people);
     } else if (publicProjection && data.scoring !== undefined) {
       scoring = compatiblePublishedRallyeSportScoring(data, data.scoring, season) ? qualifyPublishedRallyeSportScoring(data) : {
@@ -763,6 +999,7 @@
       }),
       scoring: scoring
     };
+    if (data.simpleScoring) model.simpleScoring = data.simpleScoring;
     if (rallyeSportEntryPolicy(data)) model.eligibilityPolicy = { code: data.eligibilityPolicy.code };
     return model;
   }
@@ -788,6 +1025,12 @@
     if (!scoring || typeof scoring !== 'object' ||
       ['ready', 'blocked', 'incomplete', 'unconfigured', 'invalid'].indexOf(scoring.status) < 0 ||
        typeof scoring.reason !== 'string' || !Array.isArray(scoring.results)) return false;
+    var scoringYear = season && season.year;
+    if (typeof scoringYear === 'string' && /^\d{4}$/.test(scoringYear)) scoringYear = Number(scoringYear);
+    if (!Number.isInteger(scoringYear)) return false;
+    if (scoringYear > 2026 &&
+      (scoring.status !== 'unconfigured' || scoring.results.length ||
+       scoring.standings != null || scoring.provisionalStandings != null)) return false;
     if (scoring.participationBasis !== undefined &&
       ['stage-evidence-v1', 'source-status-v1'].indexOf(scoring.participationBasis) < 0) return false;
     if (Object.prototype.hasOwnProperty.call(scoring, 'starterMinimum') && (!scoring.starterMinimum ||
@@ -811,7 +1054,7 @@
       Object.keys(scoring.membershipReviewApplied).some(function (key) { return ['sourceDate', 'basis'].indexOf(key) < 0; }))) return false;
     var events = data.events || [], results = data.results || [], seenEvents = Object.create(null), seenResults = Object.create(null);
     if (results.some(function (result) {
-      return result.timingCalculation !== undefined && (!entryPolicy ||
+      return result.timingCalculation !== undefined && (!entryPolicy && scoringYear <= 2026 ||
         validateRallyeSportTimingCalculation(result, events.filter(function (event) { return event.id === result.eventId; })[0]).length);
     })) return false;
     if (entryPolicy && (events.some(function (event) {
@@ -930,12 +1173,122 @@
       (value.scoringPosition === null || Number.isInteger(value.scoringPosition) && value.scoringPosition > 0) &&
       typeof value.reason === 'string';
   }
+  function calculateSimpleRallyeSportScoring(data, people) {
+    var errors = validateSimpleScoring(data.simpleScoring);
+    if (errors.length) throw new Error(errors.join(' '));
+    var idx = peopleIndex(people), rows = [], tables = {
+      overallDrivers: Object.create(null), overallCodrivers: Object.create(null),
+      classDrivers: Object.create(null), classCodrivers: Object.create(null)
+    }, blocked = false, held = false;
+    function add(table, person, award) {
+      if (!person.id) return;
+      var row = table[person.id];
+      if (!row) row = table[person.id] = { id: person.id, name: person.name, exact: rational(BigInt(0)),
+        held: false, eligibilityStatus: 'eligible', eligibilityReason: '' };
+      if (person.ambiguous || row.name !== person.name || award === null) row.held = true;
+      else row.exact = addPoints(row.exact, parsePoints(award, { derived: true }));
+    }
+    (data.events || []).forEach(function (event) {
+      if (event.countsForChampionship === false) return;
+      var results = (data.results || []).filter(function (result) { return result.eventId === event.id; });
+      if (!results.length) return;
+      if (event.countsForChampionship !== true) {
+        rows.push({ eventId: event.id, resultId: results.length === 1 ? results[0].id : '', status: 'blocked',
+          reason: 'Whether this event counts for the championship is not set.', entries: [] });
+        blocked = true; return;
+      }
+      if (results.length !== 1) {
+        rows.push({ eventId: event.id, resultId: '', status: 'blocked', reason: 'More than one classification is recorded.', entries: [] });
+        blocked = true; return;
+      }
+      var result = results[0], entries = result.entries || [];
+      var conflict = entries.some(function (entry, i) {
+        return entry.status === 'classified' && entries.slice(0, i).some(function (other) {
+          return other.status === 'classified' && normClass(entry['class']) === normClass(other['class']) &&
+            Number.isInteger(entry.classPos) && Number.isInteger(other.classPos) &&
+            (entry.classPos - other.classPos) * (entry.pos - other.pos) < 0;
+        });
+      });
+      var invalidTiming = result.timingCalculation !== undefined &&
+        validateRallyeSportTimingCalculation(result, event).length;
+      if (conflict || invalidTiming) {
+        rows.push({ eventId: event.id, resultId: result.id, status: 'blocked',
+          reason: conflict ? 'Printed overall and class positions conflict.' : 'Timing totals and source records need reconciliation.',
+          entries: [] });
+        blocked = true; return;
+      }
+      var scores = simplePointsScores(entries.map(function (entry) {
+        return { status: entry.status, className: entry.scoredClass || entry['class'],
+          order: Number.isInteger(entry.pos) && entry.pos > 0 ? entry.pos : null };
+      }), data.simpleScoring);
+      var scoreRows = entries.map(function (entry, index) {
+        var score = scores[index], cls = normClass(entry.scoredClass || entry['class']);
+        var eligibility = { status: 'eligible', scoringClass: cls, scoringPosition: null, reason: score.reason };
+        var item = { car: String(entry.car), driverPoints: entry.driver ? score.total : null,
+          codriverPoints: entry.codriver ? score.total : null,
+          driverClassPoints: entry.driver ? score.class : null, codriverClassPoints: entry.codriver ? score.class : null,
+          driverOverallPoints: entry.driver ? score.overall : null, codriverOverallPoints: entry.codriver ? score.overall : null,
+          driverEligibility: entry.driver ? eligibility : null, codriverEligibility: entry.codriver ? eligibility : null };
+        if (score.total === null) held = true;
+        [['driver', 'overallDrivers', 'classDrivers'], ['codriver', 'overallCodrivers', 'classCodrivers']]
+          .forEach(function (role) {
+            if (!entry[role[0]]) return;
+            var person = rallyeSportEntryPerson(idx, entry, role[0]);
+            add(tables[role[1]], person, score.total);
+            if (cls) {
+              if (!tables[role[2]][cls]) tables[role[2]][cls] = Object.create(null);
+              add(tables[role[2]][cls], person, score.total);
+            }
+          });
+        return item;
+      });
+      rows.push({ eventId: event.id, resultId: result.id, status: 'ready', reason: '', entries: scoreRows });
+    });
+    function finish(table) {
+      var out = Object.keys(table).map(function (id) {
+        var item = table[id];
+        return { id: item.id, name: item.name, points: item.held || blocked ? null : formatPoints(item.exact),
+          eligibilityStatus: item.eligibilityStatus, eligibilityReason: item.eligibilityReason, rank: null };
+      });
+      out.sort(function (a, b) {
+        if (a.points === null || b.points === null) return a.points === b.points ?
+          a.name.localeCompare(b.name) : a.points === null ? 1 : -1;
+        var ap = parsePoints(a.points, { derived: true }), bp = parsePoints(b.points, { derived: true });
+        var difference = bp.num * ap.den - ap.num * bp.den;
+        return difference > 0 ? 1 : difference < 0 ? -1 : a.name.localeCompare(b.name);
+      });
+      out.forEach(function (row, index) {
+        if (!blocked && !held && !out.some(function (other) {
+          return other.points === null || other !== row && other.points === row.points;
+        })) row.rank = index + 1;
+      });
+      return out;
+    }
+    var standings = { overallDrivers: finish(tables.overallDrivers), overallCodrivers: finish(tables.overallCodrivers),
+      classDrivers: {}, classCodrivers: {} };
+    ['classDrivers', 'classCodrivers'].forEach(function (role) {
+      Object.keys(tables[role]).forEach(function (cls) { standings[role][cls] = finish(tables[role][cls]); });
+    });
+    var available = rows.some(function (row) { return row.status === 'ready'; });
+    return { kind: 'simple-v1', status: !available || blocked || held ? 'incomplete' : 'ready',
+      reason: blocked || held ? 'Some results or awards are unresolved; points and rankings are held where necessary.' :
+        available ? 'Points use the configured overall and class scales.' : 'No scoring results are recorded yet.',
+      results: rows, standings: available && !blocked && !held ? standings : null,
+      provisionalStandings: available && (blocked || held) ? standings : null,
+      includedProvisionalEvents: available && (blocked || held) ?
+        rows.filter(function (row) { return row.status === 'ready'; }).map(function (row) { return row.eventId; }) : [],
+      excludedProvisionalEvents: rows.filter(function (row) { return row.status === 'blocked'; })
+        .map(function (row) { return { eventId: row.eventId, reason: row.reason }; }) };
+  }
   function calculateRallyeSportScoring(data, season, people) {
+    if (data && data.simpleScoring !== undefined) return calculateSimpleRallyeSportScoring(data, people);
     var events = data && data.events || [], results = data && data.results || [], idx = peopleIndex(people);
     var resultByEvent = Object.create(null), scoreRows = [], pointScale = [15, 12, 10, 8, 7, 6, 5, 4, 3, 2], nonScoring = Object.create(null);
     function blocked(reason) { return { status: 'blocked', reason: reason, entries: [] }; }
     if (!data || !data.ruleset || data.ruleset.code !== 'clubman-sprint-2026-v1' || data.ruleset.year !== 2026) {
-      return { status: 'unconfigured', reason: 'The 2026 MSA RallyeSport Clubman’s Sprint SSR V1 ruleset is not selected.', results: [], standings: null };
+      return { status: 'unconfigured', reason: season && season.year !== 2026 ?
+        'No supported points profile is configured for this season.' :
+        'The 2026 MSA RallyeSport Clubman’s Sprint SSR V1 ruleset is not selected.', results: [], standings: null };
     }
     if (season && season.year !== 2026) {
       return { status: 'unconfigured', reason: 'The reviewed SSRs apply to the 2026 calendar year only.', results: [], standings: null };
@@ -1223,7 +1576,7 @@
     delete projected.membershipReview;
     if (projected.eligibilityPolicy) projected.eligibilityPolicy = { code: projected.eligibilityPolicy.code };
     projected.events = (projected.events || []).map(function (event) {
-      if (!rallyeSportEntryPolicy(data)) delete event.countsForChampionship;
+      if (!rallyeSportEntryPolicy(data) && !data.simpleScoring) delete event.countsForChampionship;
       delete event.championshipEvidence; delete event.doublePoints; delete event.doublePointsEvidence;
       delete event.doublePointsBulletinDate;
       delete event.rulesetConfirmed; delete event.rulesetEvidence;
@@ -1408,9 +1761,11 @@
       if ((value == null || value === '') && !required) return;
       if (typeof value !== 'string' || value.length > 32 || parseTime(value) == null || isNaN(parseTime(value))) error(label + ' must be a printed rally time or empty.');
     }
-    if (!object(data, 'data', ['ruleset', 'events', 'results', 'entryLists', 'nonScoringPeople', 'starterMinimumReview', 'membershipReview', 'eligibilityPolicy'])) return issues;
+    if (!object(data, 'data', ['ruleset', 'events', 'results', 'entryLists', 'nonScoringPeople', 'starterMinimumReview', 'membershipReview', 'eligibilityPolicy', 'simpleScoring'])) return issues;
     if (!Array.isArray(data.events) || !Array.isArray(data.results)) { error('events and results must be lists.'); return issues; }
-    var entryPolicy = rallyeSportEntryPolicy(data);
+    var simple = data.simpleScoring !== undefined;
+    if (simple) validateSimpleScoring(data.simpleScoring).forEach(error);
+    var legacyEntryPolicy = rallyeSportEntryPolicy(data), entryPolicy = !simple && legacyEntryPolicy;
     if (Object.prototype.hasOwnProperty.call(data, 'eligibilityPolicy')) {
       if (!validRallyeSportEntryPolicy(data.eligibilityPolicy, season)) error('entry-based eligibility policy must be explicitly reviewed with evidence and supported only for 2026.');
       if (data.eligibilityPolicy) text(data.eligibilityPolicy.evidence, 'entry-based policy evidence', true, 1000);
@@ -1429,9 +1784,9 @@
       if (season && season.year !== 2026) error('membership review is supported only for the 2026 RallyeSport season.');
       if (object(membershipReview, 'membership review', ['sourceDate', 'reviewed', 'evidence', 'people'])) {
         if (membershipReview.sourceDate !== '2026-11-09') error('membership review must identify the reviewed 2026-11-09 roster date.');
-        if (!entryPolicy && membershipReview.reviewed !== true) error('membership review must be explicitly reviewed.');
-        if (entryPolicy && typeof membershipReview.reviewed !== 'boolean') error('inactive membership review state must be a boolean; entry-based policy does not verify it.');
-        text(membershipReview.evidence, 'membership review provenance', !entryPolicy || membershipReview.reviewed === true, 1000);
+        if (!legacyEntryPolicy && membershipReview.reviewed !== true) error('membership review must be explicitly reviewed.');
+        if (legacyEntryPolicy && typeof membershipReview.reviewed !== 'boolean') error('inactive membership review state must be a boolean; entry-based policy does not verify it.');
+        text(membershipReview.evidence, 'membership review provenance', !legacyEntryPolicy || membershipReview.reviewed === true, 1000);
         if (!membershipReview.people || typeof membershipReview.people !== 'object' || Array.isArray(membershipReview.people)) {
           error('membership review people must be an object keyed by stable profile ID.');
         } else Object.keys(membershipReview.people).forEach(function (personId) {
@@ -1447,7 +1802,7 @@
         });
       }
     }
-    if (season && season.year === 2026 && data.ruleset &&
+    if (!simple && season && season.year === 2026 && data.ruleset &&
       data.ruleset.code === 'clubman-sprint-2026-v1' &&
       !entryPolicy && !Object.prototype.hasOwnProperty.call(data, 'membershipReview')) {
       error('a reviewed 2026 membership eligibility map is required before RS scoring can be published.');
@@ -1480,8 +1835,9 @@
     (season.rounds || []).forEach(function (round) { nrRounds[round.id] = round; });
     data.events.forEach(function (event, i) {
       var label = 'event ' + (i + 1);
-      if (!object(event, label, ['id', 'name', 'dates', 'startDate', 'nrEventId', 'roundNumber', 'rulesetConfirmed', 'rulesetEvidence', 'countsForChampionship', 'championshipEvidence', 'doublePoints', 'doublePointsEvidence', 'doublePointsBulletinDate', 'starterCount', 'starterCountEvidence'])) return;
+      if (!object(event, label, ['id', 'name', 'dates', 'venue', 'startDate', 'nrEventId', 'roundNumber', 'rulesetConfirmed', 'rulesetEvidence', 'countsForChampionship', 'championshipEvidence', 'doublePoints', 'doublePointsEvidence', 'doublePointsBulletinDate', 'starterCount', 'starterCountEvidence'])) return;
       id(event.id, label); text(event.name, label + ' name', true, 200); text(event.dates == null ? '' : event.dates, label + ' dates', false);
+      if (event.venue !== undefined) text(event.venue, label + ' venue', false);
       if (event.roundNumber != null && (!Number.isInteger(event.roundNumber) || event.roundNumber < 1)) error(label + ' RS round number must be a positive integer or empty.');
       if (event.roundNumber != null) {
         if (knownRoundNumbers[event.roundNumber]) error(label + ' duplicates RS round number ' + event.roundNumber + '.');
@@ -1500,7 +1856,7 @@
       if (entryPolicy && typeof event.countsForChampionship !== 'boolean') error(label + ' needs explicit championship or non-scoring status under the entry-based policy.');
       if (entryPolicy && event.countsForChampionship === false && event.roundNumber != null) error(label + ' is non-scoring and must not have a championship round number.');
       text(event.championshipEvidence == null ? '' : event.championshipEvidence, label + ' championship evidence', false, 1000);
-      if (event.countsForChampionship === true && !event.championshipEvidence) error(label + ' needs explicit evidence that it is a championship event.');
+      if (!simple && event.countsForChampionship === true && !event.championshipEvidence) error(label + ' needs explicit evidence that it is a championship event.');
       if (event.doublePoints != null && typeof event.doublePoints !== 'boolean') error(label + ' double-points status must be true, false or unset.');
       text(event.doublePointsEvidence == null ? '' : event.doublePointsEvidence, label + ' double-points evidence', false, 1000);
       if (event.doublePoints === true && !event.doublePointsEvidence) error(label + ' double points require the official bulletin evidence.');
@@ -1535,17 +1891,19 @@
         if (!nrRounds[result.nrRoundId]) error(label + ' links to an unknown NR round.');
         else if (event && event.nrEventId && event.nrEventId !== nrRounds[result.nrRoundId].eventId) error(label + ' NR round does not belong to its explicitly linked NR event.');
       }
-      if (!object(result.source, label + ' source', ['file', 'url', 'description'])) return;
+      if (!object(result.source, label + ' source', ['file', 'url', 'description', 'manualEntry'])) return;
       text(result.source.file == null ? '' : result.source.file, label + ' source file', false);
       text(result.source.description == null ? '' : result.source.description, label + ' source description', false, 1000);
+      if (Object.prototype.hasOwnProperty.call(result.source, 'manualEntry') && result.source.manualEntry !== true)
+        error(label + ' manual-entry indicator must be true when present.');
       if (result.source.url) {
         text(result.source.url, label + ' source URL', true, 2000);
         try {
           var sourceUrl = new URL(result.source.url);
           if (sourceUrl.protocol !== 'https:' || sourceUrl.username || sourceUrl.password) error(label + ' source URL must be HTTPS without credentials.');
         } catch (e) { error(label + ' source URL is invalid.'); }
-      } else if (!(result.source.file || '').trim() && !(result.source.description || '').trim()) {
-        error(label + ' needs an HTTPS source URL or a source file/title or description.');
+      } else if (!hasClassificationProvenance(result.source)) {
+        error(label + ' needs a source reference or an explicit manual-entry indication.');
       }
       text(result.classMappingEvidence == null ? '' : result.classMappingEvidence, label + ' scoring-class mapping evidence', false, 1000);
       if (result.classMappings != null) {
@@ -1594,7 +1952,7 @@
       var cars = Object.create(null), idx = peopleIndex(people);
       result.entries.forEach(function (entry, n) {
         var row = label + ' row ' + (n + 1);
-        if (!object(entry, row, ['car', 'driver', 'codriver', 'class', 'vehicle', 'status', 'pos', 'classPos', 'times', 'stagePos', 'penalty', 'total', 'timeEvidence', 'notes', 'invited', 'startEvidence', 'identityReview', 'launchNonScoringReview', 'eventNonScoringReview'])) return;
+        if (!object(entry, row, ['car', 'driver', 'codriver', 'class', 'scoredClass', 'vehicle', 'status', 'pos', 'classPos', 'times', 'stagePos', 'penalty', 'total', 'timeEvidence', 'notes', 'invited', 'startEvidence', 'identityReview', 'launchNonScoringReview', 'eventNonScoringReview'])) return;
         text(entry.car, row + ' car', true, 40);
         if (cars[entry.car]) error(row + ' duplicates car ' + entry.car + '.');
         cars[entry.car] = true;
@@ -1620,12 +1978,13 @@
         }
         if (driver.id && codriver.id && driver.id === codriver.id) error(row + ' assigns the same person to both crew seats.');
         text(entry['class'], row + ' printed RS category', true, 80);
+        if (entry.scoredClass !== undefined) text(entry.scoredClass, row + ' assigned scoring class', true, 80);
         text(entry.status, row + ' printed status', true, 80);
         var launchException = false;
         if (entry.launchNonScoringReview !== undefined) {
           if (object(entry.launchNonScoringReview, row + ' launch-only RS0 review', ['evidence'])) {
             text(entry.launchNonScoringReview.evidence, row + ' launch-only RS0 evidence', true, 1000);
-            launchException = entryPolicy && event && event.countsForChampionship === false && event.roundNumber == null &&
+            launchException = legacyEntryPolicy && event && event.countsForChampionship === false && event.roundNumber == null &&
               (entry.status === 'TEST' || normClass(entry['class']) === 'TEST') &&
               typeof entry.launchNonScoringReview.evidence === 'string' && !!entry.launchNonScoringReview.evidence.trim();
           }
@@ -1637,7 +1996,7 @@
         if (entry.eventNonScoringReview !== undefined) {
           if (object(entry.eventNonScoringReview, row + ' event-only RS0 review', ['evidence']))
             text(entry.eventNonScoringReview.evidence, row + ' event-only RS0 evidence', true, 1000);
-          if (!entryPolicy || !event || event.countsForChampionship !== true || !rallyeSportEventRS0(entry) ||
+          if (!legacyEntryPolicy || !event || event.countsForChampionship !== true || !rallyeSportEventRS0(entry) ||
             !entry.identityReview || !entry.identityReview.driverId || entry.codriver && !entry.identityReview.codriverId)
             error(row + ' event-only RS0 requires the reviewed entry policy, a championship event, explicit RS0 and stable reviewed crew IDs.');
         }
@@ -1670,6 +2029,11 @@
       if (result.timingCalculation !== undefined) validateRallyeSportTimingCalculation(result, event).forEach(function (msg) {
         error(label + ' raw timing: ' + msg);
       });
+      if (result.timingCalculation && result.timingCalculation.linked) {
+        validateLinkedRallyeSportTiming(result, rounds && rounds[result.nrRoundId], people).forEach(function (msg) {
+          error(label + ' linked NR timing: ' + msg);
+        });
+      }
       if (event && event.starterCount != null && Array.isArray(result.entries) && event.starterCount > result.entries.length) {
         error(label + ' reviewed starter count exceeds the recorded classification rows.');
       }
@@ -1843,6 +2207,9 @@
     opts = opts || {};
     var issues = [], S = raw.stages || [];
     function add(level, msg, row) { issues.push({ level: level, msg: msg, row: row }); }
+    if (raw.timingSource !== undefined) validateNrTimingSource(raw).forEach(function (msg) {
+      add('error', 'NR timing correction: ' + msg);
+    });
     if (Object.prototype.hasOwnProperty.call(raw, 'currentFinalityReview') && !currentFinalityAccepted(raw, 'nr', true))
       add('error', 'Current-finality review is invalid or stale.');
     if (!S.length) add('error', 'No stages listed for this round.');
@@ -1906,6 +2273,8 @@
     var issues = [];
     function error(msg) { issues.push({ level: 'error', msg: msg }); }
     if (!season || typeof season !== 'object') return [{ level: 'error', msg: 'Season is missing.' }];
+    var simple = season.simpleScoring !== undefined || season.nrPointsUnconfigured === true;
+    if (season.simpleScoring !== undefined) validateSimpleScoring(season.simpleScoring).forEach(error);
     if (!Number.isInteger(season.year) || season.year < 1990 || season.year > 2100) error('Season year must be an integer from 1990 to 2100.');
     if (!Number.isInteger(season.minStarts) || season.minStarts < 0) error('Minimum starts must be a non-negative integer.');
     ['overall', 'cls'].forEach(function (k) {
@@ -1934,12 +2303,12 @@
       var idx = peopleIndex(people), map = (season.classMap && season.classMap.drivers) || {};
       (raw.entries || []).forEach(function (entry) {
         var credited = idx.resolve((entry.credit && entry.credit.driver) || entry.driver);
-        var cls = normClass(entry.scoredClass || map[credited.id] || entry['class']);
-        if (!classes[cls]) error(meta.id + ' car ' + entry.car + ': unknown scored class ' + cls);
+        var cls = normClass(entry.scoredClass || (!simple && map[credited.id]) || entry['class']);
+        if (!simple && !classes[cls]) error(meta.id + ' car ' + entry.car + ': unknown scored class ' + cls);
       });
-      (raw.extraStarts || []).forEach(function (x) { if (!classes[normClass(x['class'])]) error(meta.id + ': unknown extra-start class ' + x['class']); });
+      (raw.extraStarts || []).forEach(function (x) { if (!simple && !classes[normClass(x['class'])]) error(meta.id + ': unknown extra-start class ' + x['class']); });
     });
-    ['drivers', 'codrivers'].forEach(function (role) {
+    if (!simple) ['drivers', 'codrivers'].forEach(function (role) {
       var map = (season.classMap && season.classMap[role]) || {}, idx = peopleIndex(people);
       Object.keys(map).forEach(function (id) {
         if (!idx.byId[id]) error(role + ' class map refers to unknown competitor ' + id);
@@ -2222,20 +2591,22 @@
     return { stages: stages, entries: entries, warnings: warnings, format: 'Spreadsheet' };
   }
 
-  function validRallyeSportTimingStages(stages) {
+  function validRallyeSportTimingStages(stages, allowLinked) {
     var ids = Object.create(null), labels = Object.create(null);
     return Array.isArray(stages) && stages.length > 0 && stages.length <= 100 && stages.every(function (stage) {
       if (!stage || typeof stage !== 'object' || Array.isArray(stage) ||
-        Object.keys(stage).some(function (key) { return ['id', 'label'].indexOf(key) < 0; }) ||
+        Object.keys(stage).some(function (key) { return (allowLinked ? ['id', 'label', 'nrStage'] : ['id', 'label']).indexOf(key) < 0; }) ||
         typeof stage.id !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(stage.id) ||
         /^(?:__proto__|prototype|constructor)$/.test(stage.id) ||
         typeof stage.label !== 'string' || !stage.label.trim() || stage.label !== stage.label.trim() ||
         stage.label.length > 40 || /[\u0000-\u001f\u007f]/.test(stage.label) ||
+        allowLinked && (typeof stage.nrStage !== 'string' || !stage.nrStage.trim() || stage.nrStage !== stage.nrStage.trim() ||
+          stage.nrStage.length > 40 || /[\u0000-\u001f\u007f]/.test(stage.nrStage)) ||
         ids[stage.id] || labels[stage.label]) return false;
       ids[stage.id] = true; labels[stage.label] = true; return true;
     });
   }
-  function calculateRallyeSportTiming(rows, precision, stages) {
+  function calculateRallyeSportTiming(rows, precision, stages, deriveFinal, allowOtherClasses) {
     var issues = [], output = [], scale = Math.pow(10, precision), totals = Object.create(null);
     if (!Number.isInteger(precision) || precision < 0 || precision > 3)
       return { issues: ['Explicit seconds precision must be 0, 1, 2 or 3 decimal places.'], entries: [] };
@@ -2266,7 +2637,8 @@
         issues.push(label + ': require a unique explicit car number.');
       cars[row.car] = true;
       if (['classified', 'DNF', 'DNS'].indexOf(row.status) < 0) issues.push(label + ': require an explicit classified, DNF or DNS status; never infer it from missing stages.');
-      if (['RS0', 'RS2', 'RS4'].indexOf(row['class']) < 0) issues.push(label + ': explicit RS0, RS2 or RS4 class required.');
+      if (allowOtherClasses ? typeof row['class'] !== 'string' || !row['class'].trim() :
+        ['RS0', 'RS2', 'RS4'].indexOf(row['class']) < 0) issues.push(label + ': an explicit supported class is required.');
       if (!Array.isArray(row.times) || row.times.length !== stages.length) { issues.push(label + ': provide one observation for each explicitly listed stage.'); return; }
       var sum = 0;
       row.times.forEach(function (time, n) {
@@ -2276,8 +2648,8 @@
         sum += stage || 0;
       });
       var penalty = ticks(row.penalty, label + ' penalty');
-      var supplied = row.status === 'classified' ? ticks(row.finalTime, label + ' marshals Final Time') : null;
-      if (row.status !== 'classified' && row.finalTime !== null)
+      var supplied = row.status === 'classified' && !deriveFinal ? ticks(row.finalTime, label + ' marshals Final Time') : null;
+      if (!deriveFinal && row.status !== 'classified' && row.finalTime !== null)
         issues.push(label + ': non-classified rows require explicit null Final Time, not a fictional classification total.');
       sum += penalty || 0;
       if (!Number.isSafeInteger(sum)) issues.push(label + ': total exceeds exact supported range.');
@@ -2300,18 +2672,111 @@
   }
   function validateRallyeSportTimingCalculation(result, event) {
     var calculation = result.timingCalculation;
+    var supportedFields = calculation && calculation.version >= 2 ?
+      ['version', 'precision', 'finalTimes', 'sourceStatus', 'sourceStages', 'sourceEntries', 'linked']
+        .concat(calculation.version >= 3 ? ['programmeStages', 'addedEntries'] : [])
+        .concat(calculation.version >= 4 ? ['addedStageObservations'] : []) :
+      ['version', 'precision', 'finalTimes'];
     if (!calculation || typeof calculation !== 'object' || Array.isArray(calculation) ||
-      Object.keys(calculation).some(function (key) { return ['version', 'precision', 'finalTimes'].indexOf(key) < 0; }) ||
-      calculation.version !== 1 || !Array.isArray(calculation.finalTimes) ||
-      !Array.isArray(result.entries) || calculation.finalTimes.length !== result.entries.length ||
+      Object.keys(calculation).some(function (key) { return supportedFields.indexOf(key) < 0; }) ||
+      [1, 2, 3, 4, 5].indexOf(calculation.version) < 0 || !Array.isArray(calculation.finalTimes) ||
+      !Array.isArray(result.entries) ||
+      (calculation.version < 3 && calculation.finalTimes.length !== result.entries.length) ||
       calculation.finalTimes.some(function (value) { return value !== null && typeof value !== 'string'; }))
       return ['Invalid calculation provenance; keep aligned original marshals Final Time strings.'];
-    if (!event || result.nrRoundId || result.classMappings || result.classMappingEvidence ||
-      !validRallyeSportTimingStages(result.stages))
+    var linked = calculation.version >= 2 && calculation.linked;
+    if (!event || result.classMappings || result.classMappingEvidence ||
+      (!linked && result.nrRoundId) || !validRallyeSportTimingStages(result.stages, !!linked))
       return ['Raw timing requires explicit stages without linked NR rounds or mapped NR stages/classes.'];
+    if (calculation.version >= 2) {
+      if (result.status !== 'Provisional classification')
+        return ['A corrected calculation remains provisional unless separately confirmed through the current-finality review.'];
+      if (typeof calculation.sourceStatus !== 'string' || !calculation.sourceStatus.trim() ||
+        calculation.sourceStatus.length > 200 || /[\u0000-\u001f\u007f]/.test(calculation.sourceStatus) ||
+        !validRallyeSportTimingStages(calculation.sourceStages) ||
+        (!linked && JSON.stringify(calculation.version >= 3 ? calculation.programmeStages : calculation.sourceStages) !== JSON.stringify(result.stages)) ||
+        !Array.isArray(calculation.sourceEntries) ||
+        (calculation.version >= 3 ? calculation.sourceEntries.length > result.entries.length ||
+          calculation.finalTimes.length !== calculation.sourceEntries.length :
+          calculation.sourceEntries.length !== result.entries.length) ||
+        calculation.sourceEntries.some(function (source, i) {
+          var entry = result.entries[i];
+          return !source || typeof source !== 'object' || Array.isArray(source) ||
+            Object.keys(source).some(function (key) { return ['car', 'status', 'class', 'times', 'penalty'].indexOf(key) < 0; }) ||
+            !entry || source.car !== entry.car || calculation.version < 3 && source.status !== entry.status ||
+            source['class'] !== entry['class'] ||
+            !Array.isArray(source.times) || source.times.length !== calculation.sourceStages.length;
+        })) return ['Invalid original timing observations; retain the complete source rows and stage sequence.'];
+      if (calculation.version >= 3) {
+        var previousStage = -1;
+        if (!validRallyeSportTimingStages(calculation.programmeStages) ||
+           !calculation.sourceStages.every(function (stage) {
+             var index = calculation.programmeStages.findIndex(function (item) {
+               return item.id === stage.id && item.label === stage.label;
+             });
+             if (index <= previousStage) return false;
+             previousStage = index;
+             return true;
+           })) return ['The programme must retain the original timing stages in their source order.'];
+        var additions = calculation.addedEntries || [];
+        if (!Array.isArray(additions) || additions.length !== result.entries.length - calculation.sourceEntries.length ||
+          additions.some(function (addition, i) {
+            var entry = result.entries[calculation.sourceEntries.length + i];
+            var mapping = linked && calculation.linked.entries[calculation.sourceEntries.length + i];
+            if (!addition || !entry || addition.car !== entry.car) return true;
+            if (Object.keys(addition).sort().join(',') === 'car,nrCar')
+              return typeof addition.nrCar !== 'string' || !/^\d{1,8}$/.test(addition.nrCar) ||
+                (linked && (!mapping || mapping.nrCar !== addition.nrCar));
+            var prior = -1;
+            if (calculation.version !== 5 ||
+              Object.keys(addition).sort().join(',') !== 'car,class,penalty,stages,status,times' ||
+              addition['class'] !== entry['class'] || !validRallyeSportTimingStages(addition.stages) ||
+              !addition.stages.every(function (stage) {
+                var index = calculation.programmeStages.findIndex(function (item) {
+                  return item.id === stage.id && item.label === stage.label;
+                });
+                if (index <= prior) return false;
+                prior = index; return true;
+              })) return true;
+            return calculateRallyeSportTiming([addition], calculation.precision, addition.stages, true, true).issues.length > 0;
+          })) return ['Additional crews need retained observations or explicit reviewed NR mappings without replacing original source rows.'];
+      }
+      if (calculation.version === 4 || calculation.version === 5 && calculation.addedStageObservations !== undefined) {
+        var addedStages = Object.create(null);
+        if (!Array.isArray(calculation.addedStageObservations) || !calculation.addedStageObservations.length ||
+          calculation.addedStageObservations.some(function (item) {
+            if (!item || Object.keys(item).sort().join(',') !== 'stageId,values' ||
+              typeof item.stageId !== 'string' || addedStages[item.stageId] ||
+              !calculation.programmeStages.some(function (stage) { return stage.id === item.stageId; }) ||
+              calculation.sourceStages.some(function (stage) { return stage.id === item.stageId; }) ||
+              !Array.isArray(item.values) || item.values.length < calculation.sourceEntries.length)
+              return true;
+            addedStages[item.stageId] = true;
+            var cars = Object.create(null);
+            return item.values.some(function (value) {
+              var time = value && typeof value.time === 'string' &&
+                /^(?:(\d{1,4}):)?(\d{1,2}):([0-5]\d)(?:\.(\d+))?$/.exec(value.time);
+              if (!value || Object.keys(value).sort().join(',') !== 'car,time' ||
+                typeof value.car !== 'string' || cars[value.car] ||
+                !result.entries.some(function (entry) { return entry.car === value.car; }) ||
+                value.time !== null && (!time || +time[2] > 59 || time[1] && time[2].length !== 2 ||
+                  (time[4] || '').length !== calculation.precision || !(parseRallyeSportTime(value.time) > 0)))
+                return true;
+              cars[value.car] = true;
+              return false;
+            }) || calculation.sourceEntries.some(function (entry) { return !cars[entry.car]; });
+          })) return ['Retained additional stage observations are invalid or incomplete.'];
+      }
+      if (linked && !validLinkedRallyeSportShape(result, calculation))
+        return ['Linked NR timing needs complete, unique stage and crew mappings and an explicit cancellation list.'];
+      var original = calculateRallyeSportTiming(calculation.sourceEntries.map(function (entry, i) {
+        return Object.assign({}, entry, { finalTime: calculation.finalTimes[i] });
+      }), calculation.precision, calculation.sourceStages, false, true);
+      if (original.issues.length) return ['Original timing observations do not reconcile.'].concat(original.issues);
+    }
     var computed = calculateRallyeSportTiming(result.entries.map(function (entry, i) {
       return Object.assign({}, entry, { finalTime: calculation.finalTimes[i] });
-    }), calculation.precision, result.stages);
+    }), calculation.precision, result.stages.map(function (stage) { return { id: stage.id, label: stage.label }; }), calculation.version >= 2, true);
     if (computed.issues.length) return computed.issues;
     var issues = [];
     result.entries.forEach(function (entry) {
@@ -2326,7 +2791,730 @@
     });
     return issues;
   }
-  function ingestRallyeSportTiming(season, people, input) {
+  function validLinkedRallyeSportShape(result, calculation) {
+    var linked = calculation.linked;
+    var programmeStages = calculation.version >= 3 ? calculation.programmeStages : calculation.sourceStages;
+    function exact(value, keys) {
+      return value && typeof value === 'object' && !Array.isArray(value) &&
+        Object.keys(value).length === keys.length && keys.every(function (key) {
+          return Object.prototype.hasOwnProperty.call(value, key);
+        });
+    }
+    if (!exact(linked, ['stages', 'entries', 'cancelledNrStages']) ||
+      typeof result.nrRoundId !== 'string' || !result.nrRoundId ||
+      !Array.isArray(programmeStages) || !Array.isArray(linked.stages) || linked.stages.length !== programmeStages.length ||
+      !Array.isArray(linked.entries) || linked.entries.length !== result.entries.length ||
+      !Array.isArray(linked.cancelledNrStages)) return false;
+    var nrStages = Object.create(null), nrCars = Object.create(null), cancelled = Object.create(null);
+    if (!linked.stages.every(function (stage, i) {
+      if (!exact(stage, ['rsStageId', 'nrStage']) || stage.rsStageId !== programmeStages[i].id ||
+        typeof stage.nrStage !== 'string' || !stage.nrStage.trim() || stage.nrStage !== stage.nrStage.trim() ||
+        stage.nrStage.length > 40 || /[\u0000-\u001f\u007f]/.test(stage.nrStage) || nrStages[stage.nrStage]) return false;
+      nrStages[stage.nrStage] = true; return true;
+    })) return false;
+    if (!linked.cancelledNrStages.every(function (stage) {
+      if (!nrStages[stage] || cancelled[stage]) return false;
+      cancelled[stage] = true; return true;
+    })) return false;
+    if (!linked.entries.every(function (entry, i) {
+      if (!exact(entry, ['rsCar', 'nrCar']) || entry.rsCar !== result.entries[i].car ||
+        typeof entry.nrCar !== 'string' || !/^\d{1,8}$/.test(entry.nrCar) || nrCars[entry.nrCar]) return false;
+      nrCars[entry.nrCar] = true; return !result.entries[i].timeEvidence;
+    })) return false;
+    var active = programmeStages.filter(function (stage, i) {
+      return !cancelled[linked.stages[i].nrStage];
+    });
+    return active.length === result.stages.length && active.every(function (stage, i) {
+      var index = programmeStages.indexOf(stage), current = result.stages[i];
+      return current.id === stage.id && current.label === stage.label && current.nrStage === linked.stages[index].nrStage;
+    });
+  }
+  function timingAtPrecision(value, precision) {
+    if (value == null || value === '') return { value: null };
+    var match = typeof value === 'string' && /^((?:\d{1,4}:)?\d{1,2}:[0-5]\d)(?:\.(\d+))?$/.exec(value);
+    if (!match) return { error: 'A linked NR observation has an unsupported time format.' };
+    var decimals = match[2] || '';
+    if (decimals.length > precision && /[1-9]/.test(decimals.slice(precision)))
+      return { error: 'A linked NR observation has more precision than this RS calculation can represent.' };
+    decimals = (decimals + '000').slice(0, precision);
+    return { value: match[1] + (precision ? '.' + decimals : '') };
+  }
+  function calculateNrMaster(nr, deriveFinal) {
+    if (!nr || !Array.isArray(nr.stages) || !nr.stages.length || !Array.isArray(nr.entries) || !nr.entries.length)
+      return { issues: ['The NR classification is missing or incomplete.'], entries: [] };
+    var seen = Object.create(null), issues = [], precision = 0, finerThanTenths = false;
+    if (nr.stages.some(function (stage) {
+      if (typeof stage !== 'string' || !stage.trim() || stage !== stage.trim() || seen[stage]) return true;
+      seen[stage] = true; return false;
+    })) return { issues: ['The NR classification has missing or duplicate stage names.'], entries: [] };
+    nr.entries.forEach(function (entry) {
+      if (!entry || !Array.isArray(entry.times) || entry.times.length !== nr.stages.length || entry.skipSumCheck) {
+        issues.push('The NR master needs complete aligned timing without an unresolved sum exception.'); return;
+      }
+      entry.times.concat([entry.pen, entry.total]).forEach(function (value) {
+        if (typeof value !== 'string') return;
+        var decimals = value.match(/\.(\d+)$/);
+        if (decimals) {
+          precision = Math.max(precision, decimals[1].length);
+          if (/[1-9]/.test(decimals[1].slice(1))) finerThanTenths = true;
+        }
+      });
+    });
+    if (issues.length || precision > 3) return { issues: issues.length ? issues : ['The NR classification uses unsupported precision.'], entries: [] };
+    if (finerThanTenths) return { issues: ['NR public graphs display tenths; finer timing needs a compatible reviewed calculation.'], entries: [] };
+    precision = Math.min(precision, 1);
+    var zero = '0:00' + (precision ? '.' + '000'.slice(0, precision) : '');
+    function normalized(value) {
+      var converted = timingAtPrecision(value, precision);
+      if (converted.error) issues.push(converted.error);
+      return converted.value;
+    }
+    var rows = nr.entries.map(function (entry) {
+      if ((entry.status || 'classified') === 'DNS' && entry.times.some(function (time) { return time != null && time !== ''; }))
+        issues.push('An NR DNS row has stage observations and needs review.');
+      return { car: String(entry.car || ''), status: entry.status || 'classified', 'class': entry['class'] || '',
+        times: entry.times.map(normalized), penalty: entry.pen == null || entry.pen === '' ? zero : normalized(entry.pen),
+        finalTime: !deriveFinal && (entry.status || 'classified') === 'classified' ? normalized(entry.total) : null };
+    });
+    if (issues.length) return { issues: issues, entries: [] };
+    var computed = calculateRallyeSportTiming(rows, precision, nr.stages.map(function (stage, i) {
+      return { id: 'nr-stage-' + i, label: stage };
+    }), !!deriveFinal, true);
+    if (!computed.issues.length && !deriveFinal) nr.entries.forEach(function (entry) {
+      var expected = computed.entries.filter(function (row) { return row.car === String(entry.car); })[0];
+      if (!expected || (entry.pos == null ? null : entry.pos) !== expected.pos)
+        computed.issues.push('The NR master classification order is stale or unsupported.');
+    });
+    return computed;
+  }
+  function validateLinkedNrMaster(nr) {
+    return calculateNrMaster(nr, false).issues;
+  }
+  function validateNrTimingSource(raw) {
+    var source = raw.timingSource, issues = [], allowed = ['version', 'status', 'stages', 'entries', 'programmeStages', 'addedEntries'];
+    if (!source || typeof source !== 'object' || Array.isArray(source) ||
+      Object.keys(source).some(function (key) { return allowed.indexOf(key) < 0; }) ||
+      [1, 2, 3].indexOf(source.version) < 0 || source.version === 1 && source.programmeStages !== undefined ||
+      source.version < 3 && source.addedEntries !== undefined ||
+      typeof source.status !== 'string' || !Array.isArray(source.stages) ||
+      !Array.isArray(source.entries) || !Array.isArray(raw.entries) || !Array.isArray(raw.stages))
+      return ['The retained original observations are invalid.'];
+    if (raw.status !== 'Provisional classification')
+      issues.push('A corrected classification remains provisional until separately confirmed.');
+    var original = { stages: source.stages, entries: source.entries };
+    issues = issues.concat(validateLinkedNrMaster(original));
+    var programme = source.version >= 2 ? source.programmeStages : source.stages, seen = Object.create(null);
+    if (!Array.isArray(programme) || !programme.length || programme.length > 100 ||
+      programme.some(function (stage) {
+        if (typeof stage !== 'string' || !stage.trim() || stage !== stage.trim() || stage.length > 40 ||
+          /[\u0000-\u001f\u007f]/.test(stage) || seen[stage]) return true;
+        seen[stage] = true; return false;
+      })) return ['The retained NR stage programme is invalid.'];
+    var originalPrevious = -1;
+    source.stages.forEach(function (stage) {
+      var index = programme.indexOf(stage);
+      if (index <= originalPrevious) issues.push('The programme must retain original stages in source order.');
+      originalPrevious = index;
+    });
+    var previous = -1;
+    raw.stages.forEach(function (stage) {
+      var index = programme.indexOf(stage);
+      if (index < 0 || index <= previous) issues.push('Active stages must retain their original order and identities.');
+      previous = index;
+    });
+    source.entries.forEach(function (entry) {
+      if (!entry || Object.keys(entry).some(function (key) {
+        return ['car', 'status', 'class', 'times', 'stagePos', 'pen', 'total', 'pos'].indexOf(key) < 0;
+      }) || !Array.isArray(entry.stagePos) || entry.stagePos.length !== source.stages.length ||
+        entry.stagePos.some(function (value) { return value !== null && (!Number.isInteger(value) || value < 1); }))
+        issues.push('Original stage positions must remain aligned with the source stages.');
+    });
+    if (source.version === 3) {
+      var sourceCars = Object.create(null);
+      source.entries.forEach(function (entry) { if (entry) sourceCars[String(entry.car)] = true; });
+      if (!Array.isArray(source.addedEntries) || !source.addedEntries.length)
+        issues.push('The reviewed additional crews are missing.');
+      else source.addedEntries.forEach(function (entry) {
+        if (!entry || Object.keys(entry).sort().join(',') !== 'car,class,codriver,driver,pen,stages,status,times,vehicle' ||
+          typeof entry.car !== 'string' || !/^\d{1,8}$/.test(entry.car) || sourceCars[entry.car] ||
+          ['driver', 'codriver', 'class', 'vehicle'].some(function (key) {
+            return typeof entry[key] !== 'string' || entry[key] !== entry[key].trim() ||
+              entry[key].length > 160 || /[\u0000-\u001f\u007f]/.test(entry[key]);
+          }) || !entry.driver || !entry['class'] ||
+          ['classified', 'DNF', 'DNS'].indexOf(entry.status) < 0 ||
+          !Array.isArray(entry.stages) || !Array.isArray(entry.times) || entry.stages.length !== entry.times.length ||
+          entry.pen !== null && typeof entry.pen !== 'string') {
+          issues.push('A reviewed additional crew is invalid.'); return;
+        }
+        sourceCars[entry.car] = true;
+        var prev = -1;
+        entry.stages.forEach(function (stage) {
+          var index = programme.indexOf(stage);
+          if (index < 0 || index <= prev) issues.push('An additional crew must retain its reviewed stage order.');
+          prev = index;
+        });
+        entry.times.forEach(function (value) {
+          if (value !== null && (typeof value !== 'string' || !value || timingAtPrecision(value, 1).error))
+            issues.push('An additional crew has an invalid retained time.');
+        });
+        if (entry.status === 'classified' && entry.times.some(function (value) { return value === null; }) ||
+          entry.status === 'DNS' && entry.times.some(function (value) { return value !== null; }))
+          issues.push('An additional crew has incomplete or incompatible retained observations.');
+        if (entry.pen !== null && timingAtPrecision(entry.pen, 1).error)
+          issues.push('An additional crew has an invalid retained penalty.');
+      });
+      if (raw.entries.length !== Object.keys(sourceCars).length ||
+        raw.entries.some(function (entry) { return !entry || !sourceCars[String(entry.car)]; }))
+        issues.push('Original and reviewed additional crews must match the current classification.');
+    }
+    return issues.concat(validateLinkedNrMaster(raw));
+  }
+  function correctNrTiming(before, edited, appendedStage, addedCrew) {
+    function failure(messages) { return { result: null, issues: messages.map(function (msg) {
+      return { level: 'error', msg: 'NR timing correction: ' + msg };
+    }) }; }
+    if (!before || !edited || !before.id || before.id !== edited.id)
+      return failure(['Select the same NR round before and after the correction.']);
+    var errors = before.timingSource ? validateNrTimingSource(before) : validateLinkedNrMaster(before);
+    if (errors.length) return failure(errors);
+    if (!Array.isArray(edited.stages) || !Array.isArray(edited.entries) ||
+      edited.entries.length !== before.entries.length + (addedCrew ? 1 : 0))
+      return failure(['Keep the complete classification and review its stages and crews.']);
+    var previous = -1, existingStages = edited.stages;
+    if (appendedStage !== undefined) {
+      if (typeof appendedStage !== 'string' || !appendedStage.trim() || appendedStage !== appendedStage.trim() ||
+        appendedStage.length > 40 || /[\u0000-\u001f\u007f]/.test(appendedStage) ||
+        (before.timingSource && (before.timingSource.programmeStages || before.timingSource.stages) || before.stages)
+          .some(function (stage) { return stage.toLowerCase() === appendedStage.toLowerCase(); }) ||
+        JSON.stringify(edited.stages) !== JSON.stringify(before.stages.concat([appendedStage])))
+        return failure(['Add one distinct NR stage after the existing programme.']);
+      existingStages = edited.stages.slice(0, -1);
+    }
+    existingStages.forEach(function (stage) {
+      var index = before.stages.indexOf(stage);
+      if (index < 0 || index <= previous) errors.push('Cancellation may remove stages, but cannot add, rename or reorder them.');
+      previous = index;
+    });
+    var originalByCar = Object.create(null);
+    before.entries.forEach(function (entry) { originalByCar[String(entry.car)] = entry; });
+    if (edited.entries.some(function (entry) { return !entry ||
+      !originalByCar[String(entry.car)] && (!addedCrew || String(entry.car) !== addedCrew.car); }))
+      errors.push('Keep the same complete crews when reviewing a timing correction.');
+    if (errors.length) return failure(errors);
+    var changed = !!addedCrew || JSON.stringify(before.stages) !== JSON.stringify(edited.stages);
+    edited.entries.forEach(function (entry) {
+      var original = originalByCar[String(entry.car)];
+      if (original && (entry.status !== original.status || entry.pen !== original.pen ||
+        JSON.stringify(entry.times) !== JSON.stringify(original.times))) changed = true;
+    });
+    if (!changed) return failure(['No timing, penalty, status or stage selection changed.']);
+    var candidate = JSON.parse(JSON.stringify(edited)), computed = calculateNrMaster(candidate, true);
+    if (computed.issues.length) return failure(computed.issues);
+    var changedStages = candidate.stages.map(function (stage, index) {
+      var originalIndex = before.stages.indexOf(stage);
+      return !!addedCrew || candidate.entries.some(function (entry) {
+        return entry.times[index] !== originalByCar[String(entry.car)].times[originalIndex];
+      });
+    });
+    candidate.entries.forEach(function (entry) {
+      var row = computed.entries.filter(function (item) { return item.car === String(entry.car); })[0];
+      entry.total = row.total; entry.pos = row.pos;
+      entry.stages = entry.times.filter(function (time) { return time != null && time !== ''; }).length;
+      entry.stagePos = candidate.stages.map(function (stage, index) {
+        var value = (entry.stagePos || [])[index];
+        return changedStages[index] || value == null ? null : value;
+      });
+    });
+    candidate.timingSource = before.timingSource ? JSON.parse(JSON.stringify(before.timingSource)) : {
+      version: 1, status: before.status || '', stages: before.stages.slice(),
+      entries: before.entries.map(function (entry) {
+        return { car: String(entry.car), status: entry.status || 'classified', 'class': entry['class'],
+          times: entry.times.slice(), stagePos: before.stages.map(function (stage, i) {
+            var value = (entry.stagePos || [])[i]; return value == null ? null : value;
+          }), pen: entry.pen == null ? null : entry.pen, total: entry.total == null ? null : entry.total,
+          pos: entry.pos == null ? null : entry.pos };
+      })
+    };
+    if (appendedStage !== undefined) {
+      candidate.timingSource.programmeStages =
+        (candidate.timingSource.programmeStages || candidate.timingSource.stages).concat([appendedStage]);
+      candidate.timingSource.version = Math.max(candidate.timingSource.version, 2);
+    }
+    if (addedCrew) {
+      candidate.timingSource.programmeStages = candidate.timingSource.programmeStages || candidate.timingSource.stages.slice();
+      candidate.timingSource.version = 3;
+      candidate.timingSource.addedEntries = (candidate.timingSource.addedEntries || []).concat([addedCrew]);
+    }
+    candidate.status = 'Provisional classification';
+    candidate.notes = candidate.notes || [];
+    var note = 'Timing corrections are recalculated; original timing observations are retained.';
+    if (candidate.notes.indexOf(note) < 0) candidate.notes.push(note);
+    delete candidate.currentFinalityReview;
+    errors = validateNrTimingSource(candidate);
+    return errors.length ? failure(errors) : { result: candidate, issues: [] };
+  }
+  function addNrTimingStage(before, stage, values) {
+    function failure(message) { return { result: null, issues: [{ level: 'error', msg: 'NR stage: ' + message }] }; }
+    if (!before || !Array.isArray(before.entries) || !Array.isArray(before.stages) ||
+      !Array.isArray(values) || values.length !== before.entries.length)
+      return failure('Supply one explicit observation for each existing crew.');
+    var seen = Object.create(null), edited = JSON.parse(JSON.stringify(before));
+    for (var i = 0; i < values.length; i++) {
+      var row = values[i];
+      if (!row || Object.keys(row).sort().join(',') !== 'car,time' || typeof row.car !== 'string' ||
+        seen[row.car] || row.time !== null && typeof row.time !== 'string')
+        return failure('Each observation needs a unique car and an explicit time or blank.');
+      seen[row.car] = true;
+      var matches = edited.entries.filter(function (entry) { return String(entry.car) === row.car; });
+      if (matches.length !== 1) return failure('An observation car is missing or ambiguous.');
+      if (!Array.isArray(matches[0].times) || matches[0].times.length !== before.stages.length ||
+        matches[0].stagePos && (!Array.isArray(matches[0].stagePos) || matches[0].stagePos.length !== before.stages.length))
+        return failure('Existing observations must align with the current stages.');
+      if (!matches[0].stagePos) matches[0].stagePos = before.stages.map(function () { return null; });
+      matches[0].times.push(row.time);
+      matches[0].stagePos.push(null);
+    }
+    edited.stages.push(stage);
+    return correctNrTiming(before, edited, stage);
+  }
+  function addNrTimingCrew(before, crew) {
+    function failure(message) { return { result: null, issues: [{ level: 'error', msg: 'NR crew: ' + message }] }; }
+    if (!before || !Array.isArray(before.entries) || !Array.isArray(before.stages) || !crew ||
+      Object.keys(crew).sort().join(',') !== 'car,class,codriver,driver,status,times,vehicle' ||
+      typeof crew.car !== 'string' || !/^\d{1,8}$/.test(crew.car) ||
+      before.entries.some(function (row) { return String(row.car) === crew.car; }) ||
+      (before.extraStarts || []).some(function (row) { return String(row.car) === crew.car; }) ||
+      ['driver', 'codriver', 'class', 'vehicle'].some(function (key) {
+        return typeof crew[key] !== 'string' || crew[key].length > 160 || /[\u0000-\u001f\u007f]/.test(crew[key]) ||
+          crew[key] !== crew[key].trim();
+      }) || !crew.driver || !crew['class'] ||
+      ['classified', 'DNF', 'DNS'].indexOf(crew.status) < 0 ||
+      !Array.isArray(crew.times) || crew.times.length !== before.stages.length ||
+      crew.times.some(function (value) { return value !== null && typeof value !== 'string'; }))
+      return failure('Review a unique car, driver, class, status and one observation per active stage.');
+    var edited = JSON.parse(JSON.stringify(before));
+    edited.entries.push({ car: crew.car, driver: crew.driver, codriver: crew.codriver,
+      'class': crew['class'], vehicle: crew.vehicle, status: crew.status, times: crew.times.slice(),
+      stagePos: before.stages.map(function () { return null; }), pen: null, total: null, pos: null });
+    var retained = { car: crew.car, driver: crew.driver, codriver: crew.codriver,
+      'class': crew['class'], vehicle: crew.vehicle, status: crew.status, stages: before.stages.slice(),
+      times: crew.times.slice(), pen: null };
+    return correctNrTiming(before, edited, undefined, retained);
+  }
+  function linkedRallyeSportInputs(result, nr, people, compare) {
+    var calculation = result.timingCalculation, issues = [], values = [];
+    if (!calculation || !calculation.linked || !validLinkedRallyeSportShape(result, calculation))
+      return { issues: ['The saved linked stage and crew mapping is invalid.'], values: [] };
+    if (!nr || nr.id !== result.nrRoundId) return { issues: ['The linked NR master classification is missing.'], values: [] };
+    issues = validateLinkedNrMaster(nr);
+    if (issues.length) return { issues: issues, values: [] };
+    var link = calculation.linked, nrStages = nr.stages, idx = peopleIndex(people || { people: [] }), previous = -1;
+    link.stages.forEach(function (stage) {
+      var index = nrStages.indexOf(stage.nrStage), cancelled = link.cancelledNrStages.indexOf(stage.nrStage) >= 0;
+      if (cancelled ? index >= 0 : index < 0 || index <= previous)
+        issues.push('A mapped NR stage is missing, reordered or not explicitly cancelled.');
+      if (!cancelled) previous = index;
+    });
+    if (link.cancelledNrStages.length && (nr.entries.some(function (entry) {
+      return entry.pen != null && entry.pen !== '' && parseTime(entry.pen) !== 0;
+    }) || result.entries.some(function (entry) { return parseRallyeSportTime(entry.penalty) !== 0; })))
+      issues.push('A cancellation with penalties needs an explicit applicability decision.');
+    link.entries.forEach(function (mapping, i) {
+      var entry = result.entries[i], matches = nr.entries.filter(function (row) { return String(row.car) === mapping.nrCar; });
+      if (matches.length !== 1) { issues.push('A mapped NR crew is missing or ambiguous.'); values.push([]); return; }
+      var master = matches[0], driver = rallyeSportEntryPerson(idx, entry, 'driver'), nrDriver = idx.resolve(master.driver);
+      var codriver = rallyeSportEntryPerson(idx, entry, 'codriver'), nrCodriver = idx.resolve(master.codriver);
+      if (!driver.known || driver.ambiguous || !nrDriver.known || nrDriver.ambiguous || driver.id !== nrDriver.id ||
+        (!!entry.codriver !== !!master.codriver) ||
+        entry.codriver && (!codriver.known || codriver.ambiguous || !nrCodriver.known || nrCodriver.ambiguous || codriver.id !== nrCodriver.id))
+        issues.push('A mapped NR and RS crew has unresolved or different stable identities.');
+      var times = result.stages.map(function (stage) {
+        var index = nrStages.indexOf(stage.nrStage), converted = timingAtPrecision(index < 0 ? null : master.times[index], calculation.precision);
+        if (converted.error) issues.push(converted.error);
+        return converted.value == null ? null : converted.value;
+      });
+      if (compare && JSON.stringify(times) !== JSON.stringify(entry.times))
+        issues.push('Effective stage times differ from the linked NR master; review and synchronize the correction.');
+      values.push(times);
+    });
+    return { issues: issues, values: values };
+  }
+  function validateLinkedRallyeSportTiming(result, nr, people) {
+    return linkedRallyeSportInputs(result, nr, people, true).issues;
+  }
+  function upgradeRallyeSportTimingSource(candidate) {
+    var calculation = candidate.timingCalculation;
+    if (calculation.version !== 1) return;
+    calculation.version = 2;
+    calculation.sourceStatus = candidate.status;
+    calculation.sourceStages = JSON.parse(JSON.stringify(candidate.stages));
+    calculation.sourceEntries = candidate.entries.map(function (entry) {
+      return { car: entry.car, status: entry.status, 'class': entry['class'],
+        times: entry.times.slice(), penalty: entry.penalty };
+    });
+  }
+  function linkRallyeSportTiming(result, nr, mapping, people) {
+    function failure(messages) { return { result: null, issues: messages.map(function (msg) {
+      return { level: 'error', msg: 'RS linked timing: ' + msg };
+    }) }; }
+    if (!result || !result.timingCalculation || result.timingCalculation.linked)
+      return failure(['Choose an unlinked, validated raw RallyeSport timing classification.']);
+    var errors = validateRallyeSportTimingCalculation(result, {});
+    if (errors.length) return failure(errors);
+    if (!mapping || typeof mapping !== 'object' || Array.isArray(mapping) || mapping.confirmed !== true ||
+      Object.keys(mapping).some(function (key) { return ['confirmed', 'stages', 'entries'].indexOf(key) < 0; }) ||
+      !Array.isArray(mapping.stages) || !Array.isArray(mapping.entries) || !nr || typeof nr.id !== 'string')
+      return failure(['Review and confirm the complete NR stage and crew mapping.']);
+    var candidate = JSON.parse(JSON.stringify(result));
+    upgradeRallyeSportTimingSource(candidate);
+    candidate.nrRoundId = nr.id;
+    candidate.timingCalculation.linked = { stages: JSON.parse(JSON.stringify(mapping.stages)),
+      entries: JSON.parse(JSON.stringify(mapping.entries)), cancelledNrStages: [] };
+    if (mapping.stages.length !== candidate.stages.length)
+      return failure(['Every RS stage needs an explicit NR stage mapping.']);
+    candidate.stages.forEach(function (stage, i) { stage.nrStage = mapping.stages[i] && mapping.stages[i].nrStage; });
+    candidate.status = 'Provisional classification';
+    delete candidate.finalityReview; delete candidate.currentFinalityReview; delete candidate.classOrderReview;
+    candidate.notes = candidate.notes || [];
+    var note = 'Timing follows a reviewed Northern Regions round; RallyeSport status, class and penalty remain separate.';
+    if (candidate.notes.indexOf(note) < 0) candidate.notes.push(note);
+    if (!validLinkedRallyeSportShape(candidate, candidate.timingCalculation))
+      return failure(['The stage and crew mappings must be complete, unique and in source order.']);
+    return syncLinkedRallyeSportTiming(candidate, nr, people, { cancelledNrStages: [] });
+  }
+  function syncLinkedRallyeSportTiming(result, nr, people, options) {
+    function failure(messages) { return { result: null, issues: messages.map(function (msg) {
+      return { level: 'error', msg: 'RS linked timing: ' + msg };
+    }) }; }
+    if (!result || !result.timingCalculation || !result.timingCalculation.linked)
+      return failure(['Select a classification with a reviewed NR master link.']);
+    var errors = validateRallyeSportTimingCalculation(result, {});
+    if (errors.length) return failure(errors);
+    if (!options || typeof options !== 'object' || Array.isArray(options) ||
+      Object.keys(options).some(function (key) { return key !== 'cancelledNrStages'; }) ||
+      !Array.isArray(options.cancelledNrStages))
+      return failure(['Explicitly identify any cancelled mapped NR stages.']);
+    var candidate = JSON.parse(JSON.stringify(result)), calculation = candidate.timingCalculation;
+    calculation.linked.cancelledNrStages = calculation.linked.stages.map(function (stage) { return stage.nrStage; })
+      .filter(function (stage) { return options.cancelledNrStages.indexOf(stage) >= 0; });
+    if (calculation.linked.cancelledNrStages.length !== options.cancelledNrStages.length)
+      return failure(['Cancelled stages must be unique stages from the reviewed mapping.']);
+    var programmeStages = calculation.version >= 3 ? calculation.programmeStages : calculation.sourceStages;
+    candidate.stages = programmeStages.filter(function (stage, i) {
+      return calculation.linked.cancelledNrStages.indexOf(calculation.linked.stages[i].nrStage) < 0;
+    }).map(function (stage) {
+      var originalIndex = programmeStages.indexOf(stage);
+      return { id: stage.id, label: stage.label, nrStage: calculation.linked.stages[originalIndex].nrStage };
+    });
+    candidate.entries.forEach(function (entry) {
+      entry.times = candidate.stages.map(function () { return null; });
+      entry.stagePos = candidate.stages.map(function () { return null; });
+    });
+    if (!candidate.stages.length || !validLinkedRallyeSportShape(candidate, calculation))
+      return failure(['Keep at least one active stage and a complete unique mapping.']);
+    var linked = linkedRallyeSportInputs(candidate, nr, people, false);
+    if (linked.issues.length) return failure(linked.issues);
+    candidate.entries.forEach(function (entry, i) { entry.times = linked.values[i]; });
+    if (JSON.stringify(candidate.stages) === JSON.stringify(result.stages) &&
+      JSON.stringify(candidate.timingCalculation.linked.cancelledNrStages) === JSON.stringify(result.timingCalculation.linked.cancelledNrStages) &&
+      candidate.entries.every(function (entry, i) { return JSON.stringify(entry.times) === JSON.stringify(result.entries[i].times); }))
+      return { result: JSON.parse(JSON.stringify(result)), issues: [] };
+    var computed = calculateRallyeSportTiming(candidate.entries, calculation.precision,
+      candidate.stages.map(function (stage) { return { id: stage.id, label: stage.label }; }), true, true);
+    if (computed.issues.length) return failure(computed.issues);
+    candidate.entries.forEach(function (entry) {
+      var row = computed.entries.filter(function (item) { return item.car === entry.car; })[0];
+      entry.total = row.total; entry.pos = row.pos; entry.classPos = row.classPos;
+    });
+    candidate.status = 'Provisional classification';
+    candidate.notes = candidate.notes || [];
+    var note = 'Timing follows a reviewed Northern Regions round; RallyeSport status, class and penalty remain separate.';
+    if (candidate.notes.indexOf(note) < 0) candidate.notes.push(note);
+    delete candidate.finalityReview; delete candidate.currentFinalityReview; delete candidate.classOrderReview;
+    errors = validateRallyeSportTimingCalculation(candidate, {}).concat(validateLinkedRallyeSportTiming(candidate, nr, people));
+    return errors.length ? failure(errors) : { result: candidate, issues: [] };
+  }
+  function detachRallyeSportTiming(result, nr, people) {
+    function failure(messages) { return { result: null, issues: messages.map(function (msg) {
+      return { level: 'error', msg: 'RS unlink: ' + msg };
+    }) }; }
+    if (!result || !result.timingCalculation || !result.timingCalculation.linked)
+      return failure(['Select a classification with a reviewed NR master link.']);
+    var errors = validateRallyeSportTimingCalculation(result, {}).concat(validateLinkedRallyeSportTiming(result, nr, people));
+    if (errors.length) return failure(errors);
+    if (result.timingCalculation.linked.cancelledNrStages.length)
+      return failure(['Unlinking after a mapped stage cancellation is not supported; retain the link for review.']);
+    var candidate = JSON.parse(JSON.stringify(result));
+    delete candidate.nrRoundId;
+    delete candidate.timingCalculation.linked;
+    candidate.stages.forEach(function (stage) { delete stage.nrStage; });
+    candidate.notes = (candidate.notes || []).filter(function (note) {
+      return note !== 'Timing follows a reviewed Northern Regions round; RallyeSport status, class and penalty remain separate.';
+    });
+    var note = 'Timing was unlinked and retains the reviewed effective values; original RallyeSport observations remain recorded.';
+    if (candidate.notes.indexOf(note) < 0) candidate.notes.push(note);
+    delete candidate.finalityReview; delete candidate.currentFinalityReview; delete candidate.classOrderReview;
+    errors = validateRallyeSportTimingCalculation(candidate, {});
+    return errors.length ? failure(errors) : { result: candidate, issues: [] };
+  }
+  function finishLinkedRallyeSportExpansion(candidate, nr, people, failure) {
+    var calculation = candidate.timingCalculation;
+    candidate.entries.forEach(function (entry) {
+      entry.times = candidate.stages.map(function () { return null; });
+      entry.stagePos = candidate.stages.map(function () { return null; });
+    });
+    var linked = linkedRallyeSportInputs(candidate, nr, people, false);
+    if (linked.issues.length) return failure(linked.issues);
+    candidate.entries.forEach(function (entry, i) { entry.times = linked.values[i]; });
+    var computed = calculateRallyeSportTiming(candidate.entries, calculation.precision, calculation.programmeStages, true, true);
+    if (computed.issues.length) return failure(computed.issues);
+    candidate.entries.forEach(function (entry) {
+      var row = computed.entries.filter(function (item) { return item.car === entry.car; })[0];
+      entry.total = row.total; entry.pos = row.pos; entry.classPos = row.classPos;
+    });
+    candidate.status = 'Provisional classification';
+    delete candidate.finalityReview; delete candidate.currentFinalityReview; delete candidate.classOrderReview;
+    var errors = validateRallyeSportTimingCalculation(candidate, {}).concat(validateLinkedRallyeSportTiming(candidate, nr, people));
+    return errors.length ? failure(errors) : { result: candidate, issues: [] };
+  }
+  function addLinkedRallyeSportStage(result, nr, people, stage) {
+    function failure(messages) { return { result: null, issues: messages.map(function (msg) {
+      return { level: 'error', msg: 'RS linked stage: ' + msg };
+    }) }; }
+    if (!result || !result.timingCalculation || !result.timingCalculation.linked)
+      return failure(['Select a classification with a reviewed NR master link.']);
+    var errors = validateRallyeSportTimingCalculation(result, {}).concat(validateLinkedRallyeSportTiming(result, nr, people));
+    if (errors.length) return failure(errors);
+    if (result.timingCalculation.linked.cancelledNrStages.length)
+      return failure(['Review an additional stage before cancelling a mapped stage.']);
+    if (!stage || Object.keys(stage).sort().join(',') !== 'id,nrStage' ||
+        typeof stage.id !== 'string' || typeof stage.nrStage !== 'string')
+      return failure(['Choose an NR stage and a unique RS stage ID.']);
+    var masterIndex = nr.stages.indexOf(stage.nrStage);
+    var candidate = JSON.parse(JSON.stringify(result)), calculation = candidate.timingCalculation;
+    var stages = calculation.version >= 3 ? calculation.programmeStages : calculation.sourceStages;
+    if (masterIndex < 0 || stages.some(function (item) { return item.id === stage.id || item.label === stage.nrStage; }) ||
+        calculation.linked.stages.some(function (item) { return item.nrStage === stage.nrStage; }))
+      return failure(['Choose an unmapped NR stage with a distinct RS stage ID and label.']);
+    if (calculation.version < 3) {
+      calculation.version = 3;
+      calculation.programmeStages = JSON.parse(JSON.stringify(calculation.sourceStages));
+    }
+    var insert = calculation.linked.stages.findIndex(function (item) {
+      return nr.stages.indexOf(item.nrStage) > masterIndex;
+    });
+    if (insert < 0) insert = calculation.linked.stages.length;
+    calculation.programmeStages.splice(insert, 0, { id: stage.id, label: stage.nrStage });
+    calculation.linked.stages.splice(insert, 0, { rsStageId: stage.id, nrStage: stage.nrStage });
+    candidate.stages = calculation.programmeStages.map(function (item, index) {
+      return { id: item.id, label: item.label, nrStage: calculation.linked.stages[index].nrStage };
+    });
+    return finishLinkedRallyeSportExpansion(candidate, nr, people, failure);
+  }
+  function addLinkedRallyeSportCrew(result, nr, people, crew) {
+    function failure(messages) { return { result: null, issues: messages.map(function (msg) {
+      return { level: 'error', msg: 'RS linked crew: ' + msg };
+    }) }; }
+    if (!result || !result.timingCalculation || !result.timingCalculation.linked)
+      return failure(['Select a classification with a reviewed NR master link.']);
+    var errors = validateRallyeSportTimingCalculation(result, {}).concat(validateLinkedRallyeSportTiming(result, nr, people));
+    if (errors.length) return failure(errors);
+    if (result.timingCalculation.linked.cancelledNrStages.length)
+      return failure(['Review an additional crew before cancelling a mapped stage.']);
+    if (!crew || Object.keys(crew).sort().join(',') !== 'className,nrCar,status' ||
+        typeof crew.nrCar !== 'string' || typeof crew.className !== 'string' ||
+        !crew.className.trim() || crew.className !== crew.className.trim() || crew.className.length > 80 ||
+        /[\u0000-\u001f\u007f]/.test(crew.className) || ['classified', 'DNF', 'DNS'].indexOf(crew.status) < 0)
+      return failure(['Choose an NR crew and explicitly enter its RS class and status.']);
+    var matches = nr.entries.filter(function (item) { return String(item.car) === crew.nrCar; });
+    if (matches.length !== 1 || result.entries.some(function (item) { return item.car === crew.nrCar; }) ||
+        result.timingCalculation.linked.entries.some(function (item) { return item.nrCar === crew.nrCar; }))
+      return failure(['Choose a unique, unmapped NR crew with a distinct car number.']);
+    var master = matches[0], idx = peopleIndex(people), driver = idx.resolve(master.driver), codriver = idx.resolve(master.codriver);
+    if (!driver.known || driver.ambiguous || master.codriver && (!codriver.known || codriver.ambiguous))
+      return failure(['The NR crew needs unambiguous stable driver and co-driver identities.']);
+    var candidate = JSON.parse(JSON.stringify(result)), calculation = candidate.timingCalculation;
+    if (calculation.version < 3) {
+      calculation.version = 3;
+      calculation.programmeStages = JSON.parse(JSON.stringify(calculation.sourceStages));
+    }
+    var zero = '0:00' + (calculation.precision ? '.' + '000'.slice(0, calculation.precision) : '');
+    candidate.entries.push({ car: crew.nrCar, driver: master.driver, codriver: master.codriver || '',
+      'class': crew.className, vehicle: master.vehicle || '', status: crew.status,
+      pos: null, classPos: null, times: [], stagePos: [], penalty: zero, total: null, notes: [],
+      identityReview: { driverId: driver.id, codriverId: codriver.id || null,
+        evidence: 'Reviewed mapping to the NR master crew.' } });
+    calculation.addedEntries = calculation.addedEntries || [];
+    calculation.addedEntries.push({ car: crew.nrCar, nrCar: crew.nrCar });
+    calculation.linked.entries.push({ rsCar: crew.nrCar, nrCar: crew.nrCar });
+    return finishLinkedRallyeSportExpansion(candidate, nr, people, failure);
+  }
+  function addRallyeSportTimingStage(result, stage, values) {
+    function failure(messages) { return { result: null, issues: messages.map(function (msg) {
+      return { level: 'error', msg: 'RS stage: ' + msg };
+    }) }; }
+    if (!result || !result.timingCalculation || result.timingCalculation.linked)
+      return failure(['Choose an independent raw timing classification.']);
+    var errors = validateRallyeSportTimingCalculation(result, {});
+    if (errors.length) return failure(errors);
+    if (!stage || Object.keys(stage).sort().join(',') !== 'id,label' ||
+      !validRallyeSportTimingStages(result.stages.concat([stage])) ||
+      !Array.isArray(values) || values.length !== result.entries.length)
+      return failure(['Supply a distinct stage and one observation for each crew.']);
+    var seen = Object.create(null), candidate = JSON.parse(JSON.stringify(result));
+    upgradeRallyeSportTimingSource(candidate);
+    for (var i = 0; i < values.length; i++) {
+      var value = values[i];
+      if (!value || Object.keys(value).sort().join(',') !== 'car,time' ||
+        typeof value.car !== 'string' || seen[value.car] ||
+        value.time !== null && typeof value.time !== 'string')
+        return failure(['Supply one unique car and an explicit time or blank.']);
+      seen[value.car] = true;
+      var matches = candidate.entries.filter(function (entry) { return entry.car === value.car; });
+      if (matches.length !== 1) return failure(['A stage crew is missing or ambiguous.']);
+      matches[0].times.push(value.time);
+      matches[0].stagePos.push(null);
+    }
+    var calculation = candidate.timingCalculation;
+    if (calculation.version < 3)
+      calculation.programmeStages = JSON.parse(JSON.stringify(calculation.sourceStages));
+    if (calculation.version < 4) calculation.version = 4;
+    calculation.programmeStages.push(JSON.parse(JSON.stringify(stage)));
+    calculation.addedStageObservations = calculation.addedStageObservations || [];
+    calculation.addedStageObservations.push({ stageId: stage.id, values: JSON.parse(JSON.stringify(values)) });
+    candidate.stages.push(JSON.parse(JSON.stringify(stage)));
+    var computed = calculateRallyeSportTiming(candidate.entries, calculation.precision, candidate.stages, true, true);
+    if (computed.issues.length) return failure(computed.issues);
+    candidate.entries.forEach(function (entry) {
+      var row = computed.entries.filter(function (item) { return item.car === entry.car; })[0];
+      entry.total = row.total; entry.pos = row.pos; entry.classPos = row.classPos;
+    });
+    candidate.status = 'Provisional classification';
+    candidate.notes = candidate.notes || [];
+    var note = 'Timing corrections are shown as recalculated values; the original timing observations are retained.';
+    if (candidate.notes.indexOf(note) < 0) candidate.notes.push(note);
+    delete candidate.finalityReview; delete candidate.currentFinalityReview; delete candidate.classOrderReview;
+    errors = validateRallyeSportTimingCalculation(candidate, {});
+    return errors.length ? failure(errors) : { result: candidate, issues: [] };
+  }
+  function addRallyeSportTimingCrew(result, people, crew) {
+    function failure(messages) { return { result: null, issues: messages.map(function (msg) {
+      return { level: 'error', msg: 'RS crew: ' + msg };
+    }) }; }
+    if (!result || !result.timingCalculation || result.timingCalculation.linked)
+      return failure(['Choose an independent raw timing classification.']);
+    var errors = validateRallyeSportTimingCalculation(result, {});
+    if (errors.length) return failure(errors);
+    if (!crew || Object.keys(crew).sort().join(',') !== 'car,class,codriver,driver,status,times,vehicle' ||
+      typeof crew.car !== 'string' || !/^\d{1,8}$/.test(crew.car) ||
+      result.entries.some(function (entry) { return entry.car === crew.car; }) ||
+      ['driver', 'codriver', 'class', 'vehicle'].some(function (key) {
+        return typeof crew[key] !== 'string' || crew[key] !== crew[key].trim() ||
+          crew[key].length > 160 || /[\u0000-\u001f\u007f]/.test(crew[key]);
+      }) || !crew.driver || !crew['class'] || ['classified', 'DNF', 'DNS'].indexOf(crew.status) < 0 ||
+      !Array.isArray(crew.times) || crew.times.length !== result.stages.length)
+      return failure(['Enter a unique car, driver, class, status and one observation per stage.']);
+    var index = peopleIndex(people), driver = index.resolve(crew.driver), codriver = index.resolve(crew.codriver);
+    if (!driver.known || driver.ambiguous || crew.codriver && (!codriver.known || codriver.ambiguous) ||
+      crew.codriver && driver.id === codriver.id)
+      return failure(['Choose unambiguous, distinct competitor profiles.']);
+    var candidate = JSON.parse(JSON.stringify(result));
+    upgradeRallyeSportTimingSource(candidate);
+    var calculation = candidate.timingCalculation;
+    if (calculation.version < 3) calculation.programmeStages = JSON.parse(JSON.stringify(calculation.sourceStages));
+    calculation.version = 5;
+    var zero = '0:00' + (calculation.precision ? '.' + '000'.slice(0, calculation.precision) : '');
+    candidate.entries.push({ car: crew.car, driver: crew.driver, codriver: crew.codriver,
+      'class': crew['class'], vehicle: crew.vehicle, status: crew.status, pos: null, classPos: null,
+      times: crew.times.slice(), stagePos: candidate.stages.map(function () { return null; }),
+      penalty: zero, total: null, notes: [],
+      identityReview: { driverId: driver.id, codriverId: codriver.id || null, evidence: 'Selected competitor profiles.' } });
+    calculation.addedEntries = calculation.addedEntries || [];
+    calculation.addedEntries.push({ car: crew.car, status: crew.status, 'class': crew['class'],
+      stages: JSON.parse(JSON.stringify(candidate.stages)), times: crew.times.slice(), penalty: zero });
+    var computed = calculateRallyeSportTiming(candidate.entries, calculation.precision, candidate.stages, true, true);
+    if (computed.issues.length) return failure(computed.issues);
+    candidate.entries.forEach(function (entry) {
+      var row = computed.entries.filter(function (item) { return item.car === entry.car; })[0];
+      entry.total = row.total; entry.pos = row.pos; entry.classPos = row.classPos;
+    });
+    candidate.status = 'Provisional classification';
+    delete candidate.finalityReview; delete candidate.currentFinalityReview; delete candidate.classOrderReview;
+    errors = validateRallyeSportTimingCalculation(candidate, {});
+    return errors.length ? failure(errors) : { result: candidate, issues: [] };
+  }
+  function correctRallyeSportTiming(result, changes) {
+    function failure(messages) {
+      return { result: null, issues: messages.map(function (msg) {
+        return { level: 'error', msg: 'RS timing correction: ' + msg };
+      }) };
+    }
+    if (!result || !result.timingCalculation) return failure(['A validated raw timing classification is required.']);
+    var existing = validateRallyeSportTimingCalculation(result, {});
+    if (existing.length) return failure(existing);
+    if (!Array.isArray(changes) || !changes.length) return failure(['Provide at least one timing correction.']);
+    if (result.timingCalculation.linked && changes.some(function (change) {
+      return change && Object.prototype.hasOwnProperty.call(change, 'times');
+    })) return failure(['Correct linked stage times in the NR master; RS penalties remain independent.']);
+    var candidate = JSON.parse(JSON.stringify(result)), calculation = candidate.timingCalculation;
+    upgradeRallyeSportTimingSource(candidate);
+    var seen = Object.create(null), errors = [], changed = false;
+    changes.forEach(function (change) {
+      if (!change || typeof change !== 'object' || Array.isArray(change) ||
+        Object.keys(change).some(function (key) { return ['car', 'times', 'penalty', 'status'].indexOf(key) < 0; }) ||
+        typeof change.car !== 'string' || seen[change.car] ||
+        !Object.prototype.hasOwnProperty.call(change, 'times') && !Object.prototype.hasOwnProperty.call(change, 'penalty') &&
+        !Object.prototype.hasOwnProperty.call(change, 'status')) {
+        errors.push('Each correction must identify one unique car and its changed times, penalty or status.');
+        return;
+      }
+      seen[change.car] = true;
+      var entry = candidate.entries.filter(function (row) { return row.car === change.car; })[0];
+      if (!entry) { errors.push('Car ' + change.car + ' is not in this classification.'); return; }
+      if (Object.prototype.hasOwnProperty.call(change, 'times')) {
+        if (!Array.isArray(change.times) || change.times.length !== candidate.stages.length) {
+          errors.push('Car ' + change.car + ' needs one time for every selected stage.');
+          return;
+        }
+        if (JSON.stringify(entry.times) !== JSON.stringify(change.times)) changed = true;
+        entry.times = change.times.slice();
+      }
+      if (Object.prototype.hasOwnProperty.call(change, 'penalty')) {
+        if (entry.penalty !== change.penalty) changed = true;
+        entry.penalty = change.penalty;
+      }
+      if (Object.prototype.hasOwnProperty.call(change, 'status')) {
+        if (['classified', 'DNF', 'DNS'].indexOf(change.status) < 0) {
+          errors.push('Choose an explicit classified, DNF or DNS status.'); return;
+        }
+        if (entry.status !== change.status) changed = true;
+        entry.status = change.status;
+        if (calculation.version < 3) {
+          calculation.version = 3;
+          calculation.programmeStages = JSON.parse(JSON.stringify(calculation.sourceStages));
+        }
+      }
+    });
+    if (errors.length) return failure(errors);
+    if (!changed) return failure(['No timing values or statuses changed.']);
+    var computed = calculateRallyeSportTiming(candidate.entries, calculation.precision,
+      candidate.stages.map(function (stage) { return { id: stage.id, label: stage.label }; }), true, true);
+    if (computed.issues.length) return failure(computed.issues);
+    candidate.entries.forEach(function (entry) {
+      var row = computed.entries.filter(function (item) { return item.car === entry.car; })[0];
+      entry.total = row.total; entry.pos = row.pos; entry.classPos = row.classPos;
+    });
+    candidate.status = 'Provisional classification';
+    candidate.notes = candidate.notes || [];
+    var note = 'Timing corrections are shown as recalculated values; the original timing observations are retained.';
+    if (candidate.notes.indexOf(note) < 0) candidate.notes.push(note);
+    delete candidate.finalityReview;
+    delete candidate.currentFinalityReview;
+    delete candidate.classOrderReview;
+    errors = validateRallyeSportTimingCalculation(candidate, {});
+    return errors.length ? failure(errors) : { result: candidate, issues: [] };
+  }
+  function ingestRallyeSportTiming(season, people, input, rounds) {
     var issues = [];
     function fail(msg) { issues.push({ level: 'error', msg: 'RS raw timing: ' + msg }); }
     function object(value, keys) {
@@ -2422,13 +3610,23 @@
       entries: entries, timingCalculation: { version: 1, precision: input.precision,
         finalTimes: input.rows.map(function (row) { return row.finalTime; }) } };
     var candidate = Object.assign({}, data, { results: data.results.concat([result]) });
-    validateRallyeSport(candidate, season, {}, people).filter(function (issue) { return issue.level === 'error'; }).forEach(function (issue) { issues.push(issue); });
+    validateRallyeSport(candidate, season, rounds || {}, people).filter(function (issue) { return issue.level === 'error'; }).forEach(function (issue) { issues.push(issue); });
     return { result: issues.length ? null : result, issues: issues };
   }
   var api = { analyticsContractVersion: 1, validateAnalytics: validateAnalytics,
+    rational: rational, parsePoints: parsePoints, addPoints: addPoints, multiplyPoints: multiplyPoints,
+    roundPoints: roundPoints, formatPoints: formatPoints,
+    validateSimpleScoring: validateSimpleScoring, simplePointsAwards: simplePointsAwards, simplePointsScores: simplePointsScores,
     rallyeSportRawTimingContractVersion: 1, ingestRallyeSportTiming: ingestRallyeSportTiming,
+    rallyeSportTimingCorrectionContractVersion: 1,     correctRallyeSportTiming: correctRallyeSportTiming, addRallyeSportTimingStage: addRallyeSportTimingStage,
+    addRallyeSportTimingCrew: addRallyeSportTimingCrew,
+    correctNrTiming: correctNrTiming, addNrTimingStage: addNrTimingStage, addNrTimingCrew: addNrTimingCrew,
+    linkRallyeSportTiming: linkRallyeSportTiming, syncLinkedRallyeSportTiming: syncLinkedRallyeSportTiming,
+    detachRallyeSportTiming: detachRallyeSportTiming, addLinkedRallyeSportStage: addLinkedRallyeSportStage,
+    addLinkedRallyeSportCrew: addLinkedRallyeSportCrew,
     rallyeSportContractVersion: 2, rallyeSportEntryListContractVersion: 1, validateRallyeSportEntryLists: validateRallyeSportEntryLists,
-    rallyeSportClassOrderContractVersion: 1, buildRallyeSport: buildRallyeSport, calculateRallyeSportScoring: calculateRallyeSportScoring,
+    rallyeSportClassOrderContractVersion: 1, rallyeSportManualEntryContractVersion: 1,
+    buildRallyeSport: buildRallyeSport, calculateRallyeSportScoring: calculateRallyeSportScoring,
     sha256Text: sha256, rallyeSportClassOrderDigest: rallyeSportClassOrderDigest, rallyeSportClassOrder: rallyeSportClassOrder,
     currentFinalityDigest: currentFinalityDigest, currentFinalityAccepted: currentFinalityAccepted,
     sourceFinality: sourceFinality, sourceChecksPending: sourceChecksPending, finalityDowngrade: finalityDowngrade,

@@ -1,5 +1,43 @@
 # Data entry guide
 
+## V2 admin workflow
+
+1. Sign in at `/admin/`, close old admin tabs, then choose **Open v2**. A new
+   workspace opens from a clean working copy; a conflicting or changed revision
+   requires a fresh review. Directly opening the frame does not grant access.
+2. Select the season and NR or RS. **Season & rallies** prepares calendar
+   targets, programmes and stages; **People & vehicles** maintains supported
+   profiles, optional private identifiers and preparation vehicles.
+3. In **Entries & timing**, select a rally and car. Choose **Assign class**,
+   review the class draft, then **Review saved classes for publication**.
+   The printed source class is retained. The archived RS scoring policy requires
+   an explicit simple-points transition before an individual class can change.
+4. Enter or correct times and statuses, or create a private results worksheet
+   for a new classification. A source link, document or AI Import is not required
+   for manual worksheets. Review totals, positions and finality; supported timing
+   corrections retain original observations and require a reason. Additions and
+   corrections may require finality to be confirmed again.
+5. To configure points, open **Season & rallies -> Points profiles -> Create a
+   reviewed profile version**. Enter class and overall values from first place
+   onward, with optional class-specific scales; `0` disables a component. Review
+   the draft, then **Review points and class changes**. Applying it to an existing
+   season is an explicit scoring transition, not automatic historical migration.
+   Unconfigured places, ties and unsupported awards stay unavailable. Valid
+   classifications can be published before points are configured.
+6. Choose **Review & publish** to leave v2, inspect all working changes and
+   publish through the existing guarded transaction. A private preparation save
+   does not publish public data. History can stage grouped undo; photo bytes are
+   not in History, so back up before staging a photo change.
+
+V2 handles the supported flows above; use the existing admin for unsupported
+operations and settings. Unfinished frame inputs can be lost when the frame closes.
+An existing later NR-only season can be edited without creating RallyeSport data.
+For later seasons, an outdated AI-imported rules review remains in the working
+record as a warning; it does not prevent valid classifications or a reviewed
+simple-points profile. Unconfigured points stay unavailable.
+See [the recovery boundaries](recovery.md#v2-interface-and-data-compatibility)
+and [simple scoring](scoring-rules.md#v2-simple-points).
+
 ### National entry context (2026)
 
 In **Events & calendar**, use **Add national entry review** for the relevant
@@ -15,7 +53,8 @@ to R1 or RS. No later-season policy is assumed.
 
 How to get a season or round's official data into the site correctly. Manual entry, deterministic PDF/spreadsheet import and optional AI preparation are all available.
 
-## Classification PDF export (code-only release candidate)
+<a id="classification-pdf-export-code-only-release-candidate"></a>
+## Classification PDF export
 
 The admin **PDF exports** menu selects a season, NR/RS competition
 and event or round. An authorized admin can export only a nonempty published
@@ -106,14 +145,15 @@ Review the whole dataset through **Review & publish**, not just the visible task
 The layout itself introduces no permission. The revised eligibility policy requires the
 separately reviewed [field migration](data-model.md#entry-based-policy-migration).
 
-For a committee discussion, open **Logic explorer**, choose **Northern Regions**,
+For a committee discussion of archived policies, open **Logic explorer**, choose **Northern Regions**,
 **RallyeSport** or **Shared workflow**, and select a topic. Search finds topics across
 both competitions and shared processing. Each topic shows inputs, numbered decisions,
 conditional outcomes and connected paths; **Evidence for this decision** opens exact
 code/documentation line links at the displayed immutable audited revision. New RS
 entry-list gates are explicitly labelled **served runtime**, linking the deployed
 asset rather than falsely claiming they existed in the older audited revision. Browser back/forward
-works between topics. It needs no competitor data or additional database query.
+works between topics. It needs no competitor data or additional database query. The
+catalogue does not explain the v2 `simple-v1` policy or identify the active policy.
 
 The 34 curated topics cover intake/validation, credited versus printed identities,
 starts/entries, eligibility, event points, rankings/totals, source finality versus MSA

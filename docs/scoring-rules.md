@@ -1,11 +1,32 @@
 # Scoring and calculation rules
 
 For a screen-shareable view of these implemented data-processing decisions, use the
-signed-in admin's **Logic explorer**. Its read-only branches link to exact audited code
-and documentation; it does not change policy or diagnose live competitors. See the
+signed-in admin's **Logic explorer** for archived policies. Its read-only branches link
+to audited code and documentation; it does not document `simple-v1`, change policy or
+diagnose live competitors. See the
 [workflow and scope](data-entry-guide.md#rallyesport-workspace-and-logic-explorer).
 
-These rules are implemented in `assets/engine.js` (`buildSeason`). The values they use — points scales, classes and minimum starts — come from each season's `season.json`.
+## V2 simple points
+
+The shared `simple-v1` calculator in `assets/engine.js` can be explicitly
+configured for either competition and season. The admin assigns a car's class,
+enters overall and class points by finishing place, and can supply a different
+class scale. Entering `0` for a component disables it. MSA/RS numbers, payment
+and legacy membership checks do not determine these awards.
+
+Points for an unspecified place, unresolved relevant ties and unsupported
+non-finish awards remain unavailable, not guessed. RS championship status must
+be explicit. Valid classifications can be published while points/standings are
+unconfigured. Changing an existing season to this policy requires an explicit
+review of the affected results and the normal publish; historical outcomes
+are not silently recalculated. No 2027 scales or regulations are assumed.
+For later seasons, stale AI-imported review metadata is retained and warned
+about rather than blocking a valid classification. It cannot approve legacy
+scoring; a reviewed simple profile remains an independent choice.
+
+The sections below describe the **legacy policies** retained for seasons that
+have not made that transition. They are implemented in `assets/engine.js`
+(`buildSeason` and the RS calculator); their settings come from each season.
 
 The 2026 settings follow the 2026 MSA Northern Regions Regional Rally SSRs (Version 2, 9 July 2026). Calculated points for rounds 1–5 match MSA's published Northern Regions points (15 September 2026) exactly, for every driver and co-driver that document lists.
 
@@ -77,7 +98,7 @@ the recorded MSA comparison. Do not replace an already-final sheet with a provis
 
 `season.msa.confirmedRounds` lists the rounds for which an MSA standings comparison is recorded. Public result and standings views label these rounds "MSA comparison recorded". All other rounds show "Points calculated" and are treated as provisional.
 
-## RallyeSport (separate ruleset and records)
+## Legacy RallyeSport (separate ruleset and records)
 
 RallyeSport scoring is implemented in separate `buildRallyeSport` /
 `calculateRallyeSportScoring` functions and reads only `season.rallyesport` plus
@@ -85,7 +106,7 @@ reviewed shared person identities. No NR points scale, minimum starts, status,
 class, penalties, event/round assignment, standings or totals enter RS calculations.
 RS event tables preserve the official order/status even when scoring is blocked.
 
-The only supported profile is the actual **2026 MSA RallyeSport Association Club
+The supported legacy profile is the actual **2026 MSA RallyeSport Association Club
 Standing Supplementary Regulations — Rallysprint, Version 1, issued 9 July 2026**,
 available from [Motorsport South Africa](https://www.motorsport.co.za/wp-content/uploads/2026/07/2026-MSA-RallyeSport-Association-SSRs-V1.pdf).
 The document's printed heading and SSR 1.2 identify the Rallysprint rules and limit

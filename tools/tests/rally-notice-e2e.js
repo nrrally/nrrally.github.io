@@ -104,10 +104,20 @@ async function main() {
     // The RallyeSport welcome is separate from the active-rally warning.
     const start = Date.parse('2027-01-01T10:00:00Z'), week = 7 * 86400000;
     await page.clock.install({ time: new Date(start) });
-    const switchRs = async p => {
-      await p.getByRole('switch', { name: 'RallyeSport competition' }).click();
-      await p.waitForFunction(() => document.getElementById('competitionBtn').getAttribute('aria-checked') === 'true');
+    const switchMode = async (p, mode) => {
+      const control = p.locator('#competitionBtn');
+      await control.waitFor();
+      if (await control.evaluate(element => element.tagName) === 'SELECT') {
+        await control.selectOption(mode);
+        await p.waitForFunction(value => document.getElementById('competitionBtn')?.value === value, mode);
+      } else {
+        const checked = mode === 'rs' ? 'true' : 'false';
+        if (await control.getAttribute('aria-checked') !== checked) await control.click();
+        await p.waitForFunction(value => document.getElementById('competitionBtn')?.getAttribute('aria-checked') === value, checked);
+      }
     };
+    const switchRs = p => switchMode(p, 'rs');
+    const switchNr = p => switchMode(p, 'nr');
     const welcome = p => p.getByRole('dialog', { name: 'Welcome to RallyeSport' });
     await switchRs(page); await welcome(page).waitFor();
     await welcome(page).getByRole('button', { name: 'Continue', exact: true }).click();
@@ -122,8 +132,7 @@ async function main() {
     await restartPage.goto(base + '/index.html#/?competition=nr'); await switchRs(restartPage);
     assert.equal(await welcome(restartPage).count(), 0, 'suppressed until the last millisecond');
     await restartPage.clock.setFixedTime(until);
-    await restartPage.getByRole('switch', { name: 'RallyeSport competition' }).click();
-    await restartPage.waitForFunction(() => document.getElementById('competitionBtn').getAttribute('aria-checked') === 'false');
+    await switchNr(restartPage);
     await switchRs(restartPage); await welcome(restartPage).waitFor();
     await welcome(restartPage).getByRole('link', { name: 'click here to find out more' }).click();
     await restartPage.waitForURL(url => url.hash.includes('/info'));
@@ -192,22 +201,26 @@ async function main() {
       await page.setViewportSize({ width, height: 600 });
       for (const colorScheme of ['light', 'dark']) {
         await page.emulateMedia({ colorScheme });
+        await page.evaluate(theme => document.documentElement.setAttribute('data-theme', theme), colorScheme);
         await page.locator('.rally-reminder button').click();
         assert.ok(await open().isVisible()); await noOverflow();
-        assert.equal(await open().evaluate(el => getComputedStyle(el).backgroundColor), 'rgb(255, 223, 72)');
+        assert.notEqual(await open().evaluate(el => getComputedStyle(el).backgroundColor),
+          await page.evaluate(() => getComputedStyle(document.body).backgroundColor));
         assert.ok(await open().evaluate(el => el.scrollWidth <= el.clientWidth));
-        const contrast = await open().locator('.rally-official').evaluate(el => {
-          const style = getComputedStyle(el);
-          function luminance(color) {
-            const c = color.match(/[\d.]+/g).slice(0, 3).map(Number).map(v => {
-              v /= 255; return v <= .04045 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4;
-            });
-            return c[0] * .2126 + c[1] * .7152 + c[2] * .0722;
-          }
-          const a = luminance(style.color), b = luminance(style.backgroundColor);
-          return (Math.max(a, b) + .05) / (Math.min(a, b) + .05);
-        });
-        assert.ok(contrast >= 4.5);
+        for (const element of [open(), open().locator('.rally-official')]) {
+          const contrast = await element.evaluate(el => {
+            const style = getComputedStyle(el);
+            function luminance(color) {
+              const c = color.match(/[\d.]+/g).slice(0, 3).map(Number).map(v => {
+                v /= 255; return v <= .04045 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4;
+              });
+              return c[0] * .2126 + c[1] * .7152 + c[2] * .0722;
+            }
+            const a = luminance(style.color), b = luminance(style.backgroundColor);
+            return (Math.max(a, b) + .05) / (Math.min(a, b) + .05);
+          });
+          assert.ok(contrast >= 4.5);
+        }
         await page.keyboard.press('Escape'); assert.equal(await open().count(), 0); await noOverflow();
       }
     }
@@ -309,8 +322,7 @@ async function main() {
     await deniedPage.getByRole('button', { name: 'View past results' }).click();
     await switchRs(deniedPage); await welcome(deniedPage).waitFor();
     await deniedPage.keyboard.press('Escape');
-    await deniedPage.getByRole('switch', { name: 'RallyeSport competition' }).click();
-    await deniedPage.waitForFunction(() => document.getElementById('competitionBtn').getAttribute('aria-checked') === 'false');
+    await switchNr(deniedPage);
     await switchRs(deniedPage);
     assert.equal(await welcome(deniedPage).count(), 0, 'storage failure still suppresses on this page');
     await deniedPage.evaluate(() => location.hash = '#/info');
@@ -318,8 +330,7 @@ async function main() {
     assert.ok(await deniedPage.locator('.rally-reminder').isVisible());
     await deniedPage.reload(); await deniedPage.locator('dialog.rally-notice[open]').waitFor();
     await deniedPage.getByRole('button', { name: 'View past results' }).click();
-    await deniedPage.getByRole('switch', { name: 'RallyeSport competition' }).click();
-    await deniedPage.waitForFunction(() => document.getElementById('competitionBtn').getAttribute('aria-checked') === 'false');
+    await switchNr(deniedPage);
     await switchRs(deniedPage); await welcome(deniedPage).waitFor(); await denied.close();
     assert.ok(warnings.some(m => m.includes('visit storage is unavailable')));
     assert.ok(warnings.some(m => m.includes('RallyeSport welcome dismissal could not be saved')));

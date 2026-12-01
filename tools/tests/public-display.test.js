@@ -34,6 +34,17 @@ test('public classification rows retain stable profile IDs for the protected adm
   assert.equal(P.result(ambiguous, 'rs', result.id, 'classification').rows.find(item =>
     item.car === String(rawEntry.car)).driver.id, null, 'an ambiguous alias cannot join protected numbers');
 });
+test('public results disclose manually entered classifications without inventing a source', () => {
+  const { f } = fixture(), result = f.data.results[0];
+  result.source = { file: '', url: '', manualEntry: true };
+  let display = P.result(build(f), 'rs', result.id, 'classification');
+  assert.ok(display.notes.includes('Classification entered manually; no source reference supplied.'));
+  assert.equal(display.sourceLinks.length, 0);
+  result.source.description = 'Verbal event briefing';
+  display = P.result(build(f), 'rs', result.id, 'classification');
+  assert.ok(display.notes.includes('Classification entered manually.'));
+  assert.ok(!display.notes.includes('Classification entered manually; no source reference supplied.'));
+});
 test('reviewed same-event national entries are neutral, role-scoped and display-only', () => {
   const season = F.season(2026), people = F.docs()['data/people.json'];
   people.people.push({ id: 'blake-example', name: 'Blake Example', aliases: [] });

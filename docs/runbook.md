@@ -8,6 +8,11 @@ configuration and restoration require their own explicit scopes.
 
 ## Routine tasks
 
+For supported day-to-day NR and RS work, sign in and choose **Open v2**. The frame
+stages reviewed edits in the existing admin; it does not publish by itself. Use
+the existing admin for unsupported tasks and **Review & publish** for the final
+transaction. See [the v2 workflow](data-entry-guide.md#v2-admin-workflow).
+
 | Task | When | How |
 |---|---|---|
 | Add a round's results | After each event | Follow [data-entry-guide.md](data-entry-guide.md). Keep the official PDF in the private archive. |
@@ -27,7 +32,7 @@ configuration and restoration require their own explicit scopes.
 
 ## Updating the code
 
-V4 is the maintained baseline. GitHub Pages serves code only; Firestore is the only source of results and competitor data.
+The v2 interface runs on the maintained v4 data/hosting foundation. GitHub Pages serves code only; Firestore is the only source of results and competitor data.
 
 1. Keep a current database backup and the private test kit outside the checkout. Never commit backups, official PDFs, competitor fixtures or generated previews containing results. `.gitignore` guards common private-data paths, but does not remove files already tracked or prevent a forced add.
 2. Preserve the installed `assets/firebase-config.js` when adopting a release archive: an empty template must not replace the live connection settings.

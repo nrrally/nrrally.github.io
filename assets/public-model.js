@@ -39,22 +39,35 @@
         ' (event entry ' + notice.nationalClass + ')';
     });
   }
+  function rsChampionshipStatus(model, event) {
+    if (!event) return null;
+    if (typeof event.countsForChampionship === 'boolean') return event.countsForChampionship;
+    if (model.rallyesport.simpleScoring) return null;
+    return model.year > 2026 ? null : true;
+  }
+  function rsScope(model, event, kind) {
+    var status = rsChampionshipStatus(model, event);
+    return status === null ? 'Championship status unavailable' :
+      status ? 'Championship ' + kind : 'Non-scoring event · not a championship round';
+  }
   function rsAppearances(model, id, includeUnresolved) {
     var all = [], rs = model.rallyesport;
     rs.results.forEach(function (result) {
       var score = (rs.scoring.results || []).filter(function (row) { return row.resultId === result.id; })[0];
       result.entries.forEach(function (entry) {
         ['driver', 'codriver'].forEach(function (role) {
-          if (!entry[role] || !entry[role + 'Known'] && !includeUnresolved || id && entry[role + 'Id'] !== id) return;
+          if (!entry[role] || !entry[role + 'Known'] && !includeUnresolved && !rs.simpleScoring || id && entry[role + 'Id'] !== id) return;
           var scoreEntry = score && score.status === 'ready' && (score.entries || []).filter(function (row) { return row.car === String(entry.car); })[0];
           all.push({
-            id: entry[role + 'Known'] ? entry[role + 'Id'] : '',
-            key: entry[role + 'Known'] ? entry[role + 'Id'] : result.id + ':' + entry.car + ':' + role,
+            id: entry[role + 'Known'] || rs.simpleScoring ? entry[role + 'Id'] : '',
+            key: entry[role + 'Known'] || rs.simpleScoring ? entry[role + 'Id'] : result.id + ':' + entry.car + ':' + role,
             name: entry[role], role: role, entry: entry, result: result,
-            championshipRound: rs.events.some(function (event) { return event.id === result.eventId && event.countsForChampionship !== false; }),
-            eligibility: scoreEntry && scoreEntry[role + 'Eligibility'] || (E.rallyeSportLaunchRS0(entry) ?
+            championshipRound: rsChampionshipStatus(model, rs.events.filter(function (event) { return event.id === result.eventId; })[0]),
+            eligibility: scoreEntry && scoreEntry[role + 'Eligibility'] || (model.year <= 2026 && E.rallyeSportLaunchRS0(entry) ?
               { status: 'launch-only', scoringClass: 'RS0', reason: 'Launch-only user classification; no championship points or rank.' } : null),
-            points: scoreEntry && scoreEntry[role + 'Points']
+            points: scoreEntry && scoreEntry[role + 'Points'],
+            classPoints: scoreEntry && scoreEntry[role + 'ClassPoints'],
+            overallPoints: scoreEntry && scoreEntry[role + 'OverallPoints']
           });
         });
       });
@@ -66,10 +79,11 @@
     if (!id) return { count: null, lowerBound: false };
     var started = Object.create(null), uncertain = Object.create(null), recorded = false;
     rsAppearances(model, id, true).forEach(function (appearance) {
-      if (!appearance.championshipRound || role && appearance.role !== role) return;
+      if (appearance.championshipRound === false || role && appearance.role !== role) return;
       recorded = true;
       var roundId = appearance.result.eventId, entry = appearance.entry;
-      if (E.sourceStatusStarted(entry)) started[roundId] = true;
+      if (appearance.championshipRound === null && entry.status !== 'DNS') uncertain[roundId] = true;
+      else if (E.sourceStatusStarted(entry)) started[roundId] = true;
       // Legacy TEST is excluded from role starts, not evidence of an exact crew total.
       else if (entry.status !== 'DNS' && (entry.status !== 'TEST' || !role)) uncertain[roundId] = true;
     });
@@ -86,6 +100,21 @@
     rsAppearances(model, id).filter(function (appearance) {
       return appearance.championshipRound && appearance.role === role && (!cls || appearance.eligibility && appearance.eligibility.scoringClass === cls);
     }).forEach(function (appearance) {
+      if (model.rallyesport.simpleScoring) {
+        var id = appearance.result.id, prior = points[id], className = appearance.eligibility && appearance.eligibility.scoringClass;
+        function sum(a, b) {
+          if (a == null || b == null) return null;
+          return E.formatPoints(E.addPoints(E.parsePoints(a, { derived: true }), E.parsePoints(b, { derived: true })));
+        }
+        var classes = prior ? prior.classes : Object.create(null);
+        if (className) classes[className] = prior && Object.prototype.hasOwnProperty.call(classes, className) ?
+          sum(classes[className], appearance.classPoints) : appearance.classPoints;
+        points[id] = { pts: prior ? sum(prior.pts, appearance.points) : appearance.points,
+          o: prior ? sum(prior.o, appearance.overallPoints) : appearance.overallPoints,
+          c: prior ? sum(prior.c, appearance.classPoints) : appearance.classPoints,
+          status: appearance.entry.status, classes: classes };
+        return;
+      }
       if (typeof appearance.points !== 'number') return;
       var key = appearance.result.id, value = points[key];
       var scoringClass = !appearance.eligibility ? 'Class unavailable' :
@@ -111,21 +140,24 @@
   function nrHome(model, site) {
     var home = base(model, 'nr', model.championship, site && site.tagline);
     home.hasResults = model.rounds.length > 0;
-    var pending = model.rounds.filter(function (round) { return !round.confirmed; });
+    var pending = model.simpleScoring ? [] : model.rounds.filter(function (round) { return !round.confirmed; });
     var nonFinal = model.rounds.filter(function (round) { return classification(round, 'nr') !== 'Final classification'; });
     home.scoring = {
-      available: home.hasResults, provisional: pending.length > 0 || nonFinal.length > 0,
-      basis: 'Overall + class points.',
+      available: home.hasResults && !model.nrPointsUnconfigured, provisional: pending.length > 0 || nonFinal.length > 0,
+      basis: model.nrPointsUnconfigured ? 'Points unavailable.' : 'Overall + class points.',
       reason: [
+        model.nrPointsUnconfigured ? 'Championship points are unavailable until a points profile is configured.' : '',
         nonFinal.length ? 'Includes classifications not yet final: ' + nonFinal.map(function (round) { return 'R' + round.n; }).join(', ') + '.' : '',
         pending.length ? 'Awaiting championship confirmation: ' + pending.map(function (round) { return 'R' + round.n; }).join(', ') + '.' : ''
       ].filter(Boolean).join(' '),
-      scope: 'Provisional points; official eligibility and championship decisions follow current MSA/NRC publications.'
+      scope: model.nrPointsUnconfigured ? 'Classifications are available; championship points and standings are not configured.' :
+        model.simpleScoring ? 'Points use the configured overall and class scales; unresolved awards are held.' :
+        'Provisional points; official eligibility and championship decisions follow current MSA/NRC publications.'
     };
     function row(raw, rank, role) {
       return { id: raw.id, name: raw.name, rank: rank == null ? raw.rank : rank,
         points: raw.total, classes: raw.cls ? [raw.cls] : [], starts: raw.starts, startsLowerBound: false,
-        qualifier: raw.eligible ? 'Eligible' : 'Minimum starts not met',
+        qualifier: model.simpleScoring ? '' : raw.eligible ? 'Eligible' : 'Minimum starts not met',
         ineligible: raw.eligible === false,
         href: href(model.year, 'nr', '/person/' + encodeURIComponent(raw.id)),
         bars: model.rounds.map(function (round) {
@@ -146,7 +178,7 @@
       return { id: cls.id, basis: 'Overall standings filtered by class.',
         href: href(model.year, 'nr', '/standings', { 'class': cls.id }),
         rows: model.standings.drivers.filter(function (raw) { return raw.cls === cls.id; })
-          .map(function (raw, i) { return row(raw, i + 1, 'driver'); }) };
+          .map(function (raw, i) { return row(raw, model.simpleScoring && raw.rank === null ? null : i + 1, 'driver'); }) };
     });
     home.ineligibleNote = eligibilityNote(home.drivers.slice(0, 5).concat(home.drivers.filter(function (row) {
       return row.rank === 1;
@@ -162,22 +194,26 @@
     var home = base(model, 'rs', 'RallyeSport', site && site.tagline);
     var rs = model.rallyesport, scoring = rs.scoring;
     var tables = scoring.status === 'ready' ? scoring.standings : scoring.provisionalStandings;
-    var counted = rs.events.filter(function (event) { return event.countsForChampionship !== false; });
+    var counted = rs.events.filter(function (event) { return rsChampionshipStatus(model, event) === true; });
+    var unknownEvents = rs.events.some(function (event) { return rsChampionshipStatus(model, event) === null; });
     var results = counted.map(function (event) {
       return rs.results.filter(function (result) { return result.eventId === event.id; })[0];
     }).filter(Boolean);
     home.hasResults = rs.results.length > 0;
     home.scoring = {
       available: !!tables, provisional: !!tables && scoring.status !== 'ready',
-      basis: 'Class points also form the overall total; no separate overall award.',
-      reason: scoring.reason || '',
-      scope: 'Starts require championship-round evidence. Event and stage counts include non-scoring events; championship figures exclude them.'
+      basis: rs.simpleScoring ? 'Overall + class points.' : model.year > 2026 ? 'Championship points are unavailable for this season.' :
+        'Class points also form the overall total; no separate overall award.',
+      reason: model.year > 2026 && scoring.status === 'unconfigured' ?
+        'No supported RS scoring rules are configured for this season.' : scoring.reason || '',
+      scope: unknownEvents ? 'Championship event status is unavailable; event and stage counts include published results.' :
+        'Starts require championship-round evidence. Event and stage counts include non-scoring events; championship figures exclude them.'
     };
     function rows(key) { return tables && tables[key] || []; }
     function row(raw, role) {
-      var classes = ['RS2', 'RS4'].filter(function (cls) {
+      var classes = (rs.simpleScoring && tables ? Object.keys(tables[role === 'driver' ? 'classDrivers' : 'classCodrivers']) : ['RS2', 'RS4']).filter(function (cls) {
         var classTable = tables && tables[role === 'driver' ? 'classDrivers' : 'classCodrivers'];
-        return classTable && (classTable[cls] || []).some(function (value) { return value.id === raw.id && value.rank != null; });
+        return classTable && (classTable[cls] || []).some(function (value) { return value.id === raw.id && (rs.simpleScoring || value.rank != null); });
       });
       var hasRound = rsAppearances(model, raw.id, true).some(function (appearance) {
         return appearance.championshipRound && appearance.role === role;
@@ -185,7 +221,7 @@
       var points = rsPersonRoundPoints(model, raw.id, role), starts = rsStartFacts(model, raw.id, role);
       return { id: raw.id, name: raw.name, rank: raw.rank, points: raw.points, classes: classes,
         starts: hasRound ? starts.count : null, startsLowerBound: hasRound && starts.lowerBound,
-        qualifier: raw.eligibilityStatus === 'eligible' ? 'Eligible' : 'Scoring status unavailable',
+        qualifier: rs.simpleScoring ? '' : raw.eligibilityStatus === 'eligible' ? 'Eligible' : 'Scoring status unavailable',
         ineligible: raw.eligibilityStatus != null && raw.eligibilityStatus !== 'eligible',
         href: href(model.year, 'rs', '/person/' + encodeURIComponent(raw.id)),
         bars: results.map(function (result) {
@@ -194,11 +230,11 @@
             points: value ? value.pts : null, status: value ? value.status : 'No scored result' };
         }) };
     }
-    home.drivers = rows('overallDrivers').filter(function (raw) { return raw.rank != null; }).map(function (raw) { return row(raw, 'driver'); });
-    home.codrivers = rows('overallCodrivers').filter(function (raw) { return raw.rank != null; }).map(function (raw) { return row(raw, 'codriver'); });
-    home.classes = ['RS2', 'RS4'].map(function (cls) {
+    home.drivers = rows('overallDrivers').filter(function (raw) { return rs.simpleScoring || raw.rank != null; }).map(function (raw) { return row(raw, 'driver'); });
+    home.codrivers = rows('overallCodrivers').filter(function (raw) { return rs.simpleScoring || raw.rank != null; }).map(function (raw) { return row(raw, 'codriver'); });
+    home.classes = (rs.simpleScoring && tables ? Object.keys(tables.classDrivers) : model.year > 2026 ? [] : ['RS2', 'RS4']).map(function (cls) {
       return { id: cls, basis: 'Class standings.', href: href(model.year, 'rs', '/standings', { 'class': cls }),
-        rows: (tables && tables.classDrivers[cls] || []).filter(function (raw) { return raw.rank != null; })
+        rows: (tables && tables.classDrivers[cls] || []).filter(function (raw) { return rs.simpleScoring || raw.rank != null; })
           .map(function (raw) { return row(raw, 'driver'); }) };
     });
     var visibleRows = home.drivers.slice(0, 5).concat(home.drivers.filter(function (row) { return row.rank === 1; }),
@@ -206,7 +242,7 @@
       home.classes.reduce(function (all, cls) { return all.concat(cls.rows.slice(0, 3)); }, []));
     home.ineligibleNote = visibleRows.some(function (value) { return value.ineligible; }) ?
       '* RS0 · Non-Scoring; no championship points or rank.' : '';
-    home.counts = { rounds: results.length, listedRounds: counted.length, events: rs.events.length,
+    home.counts = { rounds: unknownEvents ? null : results.length, listedRounds: unknownEvents ? null : counted.length, events: rs.events.length,
       drivers: tables ? home.drivers.length : null,
       stages: home.hasResults ? rs.results.reduce(function (sum, result) { return sum + result.stages.length; }, 0) : null };
     var latest = rs.events.slice().reverse().map(function (event) {
@@ -451,7 +487,8 @@
       result ? '/rallyesport/' + encodeURIComponent(result.id) : '/rallyesport-event/' + encodeURIComponent(event.id);
     var row = { id: meta.id, label: meta.label, event: event.name, date: meta.date || '',
       dateIso: dateIso(meta.date) || dateTextIso(meta.date), day: meta.day || '',
-      scope: event.countsForChampionship === false ? 'Non-scoring event · not a championship round' : 'Championship round',
+      scope: mode === 'rs' ? rsScope(model, event, 'round') :
+        event.countsForChampionship === false ? 'Non-scoring event · not a championship round' : 'Championship round',
       href: path ? href(model.year, mode, path + (mode === 'rs' ? '/graph' : '')) : null,
       classificationHref: result || mode === 'rs' ? href(model.year, mode, path + '/classification') : null,
       source: result && result.source && result.source.url ? [{ url: result.source.url, label: 'Source' }] : [],
@@ -489,7 +526,10 @@
     }) };
   }
   function rsCalendar(model) {
-    var classes = ['RS2', 'RS4'];
+    var scoring = model.rallyesport.scoring;
+    var tables = scoring.standings || scoring.provisionalStandings;
+    var classes = model.rallyesport.simpleScoring && tables ? Object.keys(tables.classDrivers) :
+      model.year > 2026 ? [] : ['RS2', 'RS4'];
     return { year: model.year, classes: classes, events: model.rallyesport.events.map(function (event) {
       var results = model.rallyesport.results.filter(function (row) { return row.eventId === event.id; });
       var link = results.length <= 1 && linkedNrEvent(model, event, results[0]);
@@ -510,12 +550,13 @@
       return { id: event.id, name: event.name, badge: 'RS', date: date.text, dateSource: date.source,
         sortDate: date.iso, venue: location.venue, surface: location.surface,
         venueSource: location.venueSource, surfaceSource: location.surfaceSource,
-        scope: event.countsForChampionship === false ? 'Non-scoring event · not a championship round' : 'Championship event',
+        scope: rsScope(model, event, 'event'),
         entryNote: ownList ? ownList.entries.length + ' RS entries received' + (ownList.complete ? '' : ' (partial list)') : list ? 'Entry list for the shared event' :
           links.some(function (link) { return link.label === 'Entry list'; }) ? 'Event entry list linked below' : '',
         links: links, related: [],
         rounds: [roundDisplay(model, 'rs', event, { id: event.id,
-          label: event.countsForChampionship === false ? 'Launch event' : event.roundNumber == null ? 'Round unavailable' : 'R' + event.roundNumber,
+          label: event.countsForChampionship === false ? model.year > 2026 ? 'Non-scoring event' : 'Launch event' :
+            event.roundNumber == null ? 'Round unavailable' : 'R' + event.roundNumber,
           date: date.source === 'event' ? date.text : '' }, result, classes, '')] };
     }) };
   }
@@ -599,7 +640,7 @@
         detail: value ? detail : '', description: value ? description : missing };
     }
     if (mode === 'nr') {
-      if (model.rounds.some(function (round) { return !round.confirmed; })) display.scoring.reason +=
+      if (!model.simpleScoring && model.rounds.some(function (round) { return !round.confirmed; })) display.scoring.reason +=
         ' Points are calculated here from the official classifications, not yet confirmed by MSA.';
       var used = {};
       model.rounds.forEach(function (round) { round.entries.forEach(function (entry) { used[entry.cls] = true; }); });
@@ -611,37 +652,48 @@
         return { id: round.id, label: 'R' + round.n, name: event ? event.short || event.name : round.name || round.id,
           description: (event ? event.name : round.eventId || round.id) + (round.day ? ' · ' + round.day : ''),
           href: href(model.year, mode, '/round/' + encodeURIComponent(round.id)),
-          note: round.confirmed ? '' : 'Calculated on this site from the official classification; not yet in the MSA standings.' };
+          note: model.nrPointsUnconfigured ? 'Championship points are not configured.' :
+            model.simpleScoring ? 'Calculated using the configured points profile.' :
+            round.confirmed ? '' : 'Calculated on this site from the official classification; not yet in the MSA standings.' };
       });
       var rawRows = role === 'driver' ? model.standings.drivers : model.standings.codrivers;
       if (overview.hasResults && !rawRows.length) display.emptyState = 'no-starts';
       display.rows = rawRows.filter(function (raw) { return !display.selectedClass || raw.cls === display.selectedClass; })
         .map(function (raw, index) {
           var row = Object.assign({}, homeRows.filter(function (row) { return row.id === raw.id; })[0]);
-          row.rank = display.selectedClass ? index + 1 : raw.rank;
+          row.rank = display.selectedClass && (!model.simpleScoring || raw.rank !== null) ? index + 1 : raw.rank;
           row.overallRank = raw.rank;
           row.nationalContext = nrNationalContext(nationalNotices, raw.id, role);
           row.ineligible = !raw.eligible;
-          row.classPoints = 0;
+          row.classPoints = model.simpleScoring ? E.parsePoints('0') : 0;
           row.cells = model.rounds.map(function (round) {
             var value = raw.rounds[round.id];
-            if (value) row.classPoints += value.c;
-            return cell(value, 'No recorded championship start', value && (value.status === 'DNF' ? 'DNF' : value.o + '+' + value.c),
-              value && (value.status === 'DNF' ? 'DNF (started, 0 points)' +
+            if (value && model.simpleScoring) {
+              if (value.c == null || row.classPoints === null) row.classPoints = null;
+              else row.classPoints = E.addPoints(row.classPoints, E.parsePoints(value.c, { derived: true }));
+            } else if (value) row.classPoints += value.c;
+            return cell(value, 'No recorded championship start', value && (model.simpleScoring && value.pts == null ?
+              'Points held' : value.status === 'DNF' ? 'DNF' : value.o + '+' + value.c),
+              value && (model.simpleScoring && value.pts == null ? 'Points held; no award is configured for this result.' :
+                value.status === 'DNF' ? 'DNF (started, 0 points)' +
                 (value.msaOnly ? ' — start recorded by MSA; car not on the sheet' : '') :
                 value.pos + ' overall (' + value.o + ') + ' + value.classPos + ' in ' + value.cls + ' (' + value.c + ') · car ' + value.car));
           });
+          if (model.simpleScoring) row.classPoints = E.formatPoints(row.classPoints);
           return row;
         });
-      note('Provisional points; official eligibility and championship decisions follow current MSA/NRC publications.');
-      var confirmation = nrConfirmation(model);
+      note(model.nrPointsUnconfigured ? 'Championship points and standings are unavailable until a points profile is configured.' :
+        model.simpleScoring ? 'Points use the configured overall and class scales. Unresolved awards and tied standings are held.' :
+        'Provisional points; official eligibility and championship decisions follow current MSA/NRC publications.');
+      var confirmation = model.simpleScoring ? null : nrConfirmation(model);
       if (confirmation) note(confirmation,
         (model.msa.url ? [{ label: model.msa.label || 'MSA standings', url: model.msa.url }] : [])
           .concat([{ label: 'Data notes', url: href(model.year, mode, '/about') }]));
     } else {
       var rs = model.rallyesport, scoring = rs.scoring, entryPolicy = E.rallyeSportEntryPolicy(rs);
       var tables = scoring.status === 'ready' ? scoring.standings : scoring.provisionalStandings;
-      display.classes = (entryPolicy && !(tables && (tables[role === 'driver' ? 'classDrivers' : 'classCodrivers'].RS0 || []).length) ? ['RS2', 'RS4'] : ['RS2', 'RS4', 'RS0'])
+      display.classes = (rs.simpleScoring && tables ? Object.keys(tables[role === 'driver' ? 'classDrivers' : 'classCodrivers']) : model.year > 2026 ? [] :
+        entryPolicy && !(tables && (tables[role === 'driver' ? 'classDrivers' : 'classCodrivers'].RS0 || []).length) ? ['RS2', 'RS4'] : ['RS2', 'RS4', 'RS0'])
         .map(function (cls) { return { id: cls, description: '' }; });
       display.selectedClass = display.classes.some(function (cls) { return cls.id === q['class']; }) ? q['class'] : '';
       var overall = tables && tables[role === 'driver' ? 'overallDrivers' : 'overallCodrivers'] || [];
@@ -671,26 +723,38 @@
           href: href(model.year, mode, '/person/' + encodeURIComponent(raw.id))
         });
         row.rank = raw.rank; row.points = raw.points;
-        row.classes = raw.rank == null ? ['RS0'] : ['RS2', 'RS4'].filter(function (cls) {
+        row.classes = !rs.simpleScoring && raw.rank == null ? ['RS0'] :
+          (rs.simpleScoring ? Object.keys(classTables) : ['RS2', 'RS4']).filter(function (cls) {
           return (!display.selectedClass || display.selectedClass === cls) &&
-            (classTables[cls] || []).some(function (person) { return person.id === raw.id && person.rank != null; });
+            (classTables[cls] || []).some(function (person) { return person.id === raw.id && (rs.simpleScoring || person.rank != null); });
         });
-        row.qualifier = raw.rank == null ? 'RS0 · Non-Scoring' : 'Eligible';
-        row.ineligible = raw.rank == null;
+        row.qualifier = rs.simpleScoring ? '' : raw.rank == null ? 'RS0 · Non-Scoring' : 'Eligible';
+        row.ineligible = !rs.simpleScoring && raw.rank == null;
         row.nationalContext = [];
         row.overallRank = overallRow ? overallRow.rank : null;
         row.classPoints = raw.points;
+        if (rs.simpleScoring) {
+          var classTotal = E.parsePoints('0'), hasClassAward = false;
+          Object.keys(byRound).forEach(function (id) {
+            hasClassAward = true;
+            if (byRound[id].c == null || classTotal === null) classTotal = null;
+            else classTotal = E.addPoints(classTotal, E.parsePoints(byRound[id].c, { derived: true }));
+          });
+          row.classPoints = hasClassAward ? E.formatPoints(classTotal) : null;
+        }
         row.cells = display.columns.map(function (column) {
           var value = byRound[column.id];
-          var detail = value ? (value.status === 'DNF' ? 'DNF · ' : '') +
+          var detail = value ? (rs.simpleScoring && value.pts == null ? 'Points held · ' : value.status === 'DNF' ? 'DNF · ' : '') +
+            (rs.simpleScoring && value.o != null ? 'Overall ' + value.o + ' · ' : '') +
             Object.keys(value.classes).map(function (cls) { return cls + ' ' + value.classes[cls]; }).join(' · ') : '';
           return cell(value, 'Unavailable / no scored result', detail, value && value.status + ' · ' + detail);
         });
         return row;
       });
-      note('Overall totals reuse class points; no separate overall points are added. Each round shows its scoring class in the points breakdown. Equal totals share a displayed position; consult the official standings for any championship tie-break.');
+      if (rs.simpleScoring) note('Points use the configured overall and class scales. Unresolved awards and tied standings are held.');
+      else if (model.year <= 2026) note('Overall totals reuse class points; no separate overall points are added. Each round shows its scoring class in the points breakdown. Equal totals share a displayed position; consult the official standings for any championship tie-break.');
       if (display.selectedClass) note('This view uses independent published class ranks and class totals. Overall pos retains the published overall rank.');
-      if (!entryPolicy) note('RS0 · Non-Scoring · No championship points or rank.');
+      if (!rs.simpleScoring && model.year <= 2026 && !entryPolicy) note('RS0 · Non-Scoring · No championship points or rank.');
       note(rsStarterMinimumNote(scoring, model.year));
       if (scoring.provisionalStandings && scoring.status !== 'ready') note('Provisional cumulative points: ready events only; blocked events are excluded, not scored as zero.');
       (scoring.excludedProvisionalEvents || []).forEach(function (excluded) {
@@ -733,11 +797,13 @@
           return (b.stagesCompleted || 0) - (a.stagesCompleted || 0);
         }));
   }
-  function resultClass(result, entry) {
-    return E.rallyeSportLaunchRS0(entry) ? 'RS0' : (result.classMappings || {})[E.normClass(entry['class'])] || entry['class'];
+  function resultClass(model, result, entry) {
+    return model.year <= 2026 && E.rallyeSportLaunchRS0(entry) ? 'RS0' :
+      (model.year > 2026 || model.rallyesport.simpleScoring) && entry.scoredClass ? entry.scoredClass :
+      (result.classMappings || {})[E.normClass(entry['class'])] || entry['class'];
   }
-  function launchEligibility(entry) {
-    return E.rallyeSportLaunchRS0(entry) ?
+  function launchEligibility(entry, year) {
+    return year <= 2026 && E.rallyeSportLaunchRS0(entry) ?
       { status: 'launch-only', scoringClass: 'RS0', reason: 'Launch-only user classification; no championship points or rank.' } : null;
   }
   /**
@@ -781,13 +847,13 @@
       graph.stages = raw.stages.map(function (stage) { return stage.label || stage.id; });
       graph.labels = graph.stages.concat(['Final']);
       graph.entries = raw.entries.map(function (entry) {
-        var points = byCar[String(entry.car)] || {}, driver = points.driverEligibility || launchEligibility(entry);
-        var codriver = points.codriverEligibility || (entry.codriver ? launchEligibility(entry) : null);
+        var points = byCar[String(entry.car)] || {}, driver = points.driverEligibility || launchEligibility(entry, model.year);
+        var codriver = points.codriverEligibility || (entry.codriver ? launchEligibility(entry, model.year) : null);
         var classPosition = rsClassPosition(raw, entry);
         return { car: String(entry.car), status: entry.status, pos: entry.pos, classPos: classPosition.value,
           classPosCalculated: classPosition.calculated,
           driver: entry.driver, codriver: entry.codriver, driverId: entry.driverId, codriverId: entry.codriverId,
-          vehicle: rsVehicle(model, raw, entry), cls: resultClass(raw, entry), printedClass: entry['class'],
+          vehicle: rsVehicle(model, raw, entry), cls: resultClass(model, raw, entry), printedClass: entry['class'],
           seriesKey: 'RS:' + raw.id + ':' + entry.car,
           driverHref: entry.driverKnown ? href(model.year, mode, '/person/' + encodeURIComponent(entry.driverId)) : null,
           codriverHref: entry.codriverKnown ? href(model.year, mode, '/person/' + encodeURIComponent(entry.codriverId)) : null,
@@ -878,7 +944,8 @@
       { id: eventId, name: eventId, links: {} };
     var dates = mode === 'nr' ? { text: dateIso((raw || meta).date), source: 'event' } : rsEventDate(model, event);
     var score = mode === 'rs' && (model.rallyesport.scoring.results || []).filter(function (row) { return row.resultId === id; })[0];
-    var ready = mode === 'nr' ? !!raw : !!score && score.status === 'ready' && event.countsForChampionship !== false;
+    var ready = mode === 'nr' ? !!raw && !model.nrPointsUnconfigured :
+      !!score && score.status === 'ready' && event.countsForChampionship !== false;
     var path = mode === 'nr' ? '/round/' : '/rallyesport/';
     function url(resultId, view, keep) {
       var params = {};
@@ -907,25 +974,33 @@
     }
     var display = { year: model.year, mode: mode, id: id || routeEventId, tab: active, name: event.name, published: !!raw,
       championshipStatus: championshipStatus,
-      scope: event.countsForChampionship === false ? 'Non-scoring event' : mode === 'nr' ? 'Round ' + (raw || meta).n :
+      scope: mode === 'nr' ? 'Round ' + (raw || meta).n : rsChampionshipStatus(model, event) === null ?
+        'Championship status unavailable' : event.countsForChampionship === false ? 'Non-scoring event' :
         event.roundNumber == null ? 'Championship round' : 'Round ' + event.roundNumber,
       date: dates.text, dateSource: dates.source, dateIso: mode === 'nr' ? dateIso((raw || meta).date) : dates.iso,
       day: mode === 'nr' ? (raw || meta).day || '' : '', venue: location.venue, surface: location.surface,
       currentFinalityConfirmed: !!(raw && raw.currentFinalityConfirmed),
       venueSource: location.venueSource, surfaceSource: location.surfaceSource,
       stages: graph ? graph.stages.slice() : [], state: classification(raw, mode),
-      roundCount: mode === 'nr' ? model.calendar.length : model.rallyesport.events.filter(function (event) { return event.countsForChampionship !== false; }).length,
+      roundCount: mode === 'nr' ? model.calendar.length :
+        model.rallyesport.events.some(function (event) { return rsChampionshipStatus(model, event) === null; }) ? null :
+          model.rallyesport.events.filter(function (event) { return rsChampionshipStatus(model, event) === true; }).length,
       pointsStatus: event.countsForChampionship === false ? 'not-scoring' :
-        mode === 'nr' && raw && raw.confirmed ? 'confirmed' : ready ? 'calculated' : 'unavailable',
+        mode === 'nr' && ready && raw && raw.confirmed ? 'confirmed' : ready ? 'calculated' : 'unavailable',
       sourceTitle: raw && raw.title || '', sourceStatus: raw && raw.status || '',
       pointsLabel: event.countsForChampionship === false ? 'Non-scoring event' : mode === 'nr' ?
-        raw ? raw.confirmed ? 'MSA comparison recorded' : 'Points calculated' : 'Points unavailable' : ready ? 'Points available' : 'Points unavailable',
+        ready ? raw.confirmed ? 'MSA comparison recorded' : 'Points calculated' : 'Points unavailable' : ready ? 'Points available' : 'Points unavailable',
       scoringBasis: event.countsForChampionship === false ?
         'Non-scoring event: retained for event statistics, results and graphs; excluded from championship totals and round counts.' :
-        mode === 'nr' ? 'Points are shown for each recorded role.' :
+        mode === 'nr' ? model.nrPointsUnconfigured ? 'Championship points are unavailable until a points profile is configured.' :
+          'Points are shown for each recorded role.' : model.rallyesport.simpleScoring ?
+        'Points use the configured overall and class scales.' : model.year > 2026 ?
+        'Championship points are unavailable for this season.' :
         'Driver and co-driver points are shown separately.',
       scoringReason: event.countsForChampionship === false ? '' : mode === 'rs' ?
-        score && score.reason || model.rallyesport.scoring.reason || 'No championship scoring review is published for this event.' :
+        score && score.reason || overviewReason() :
+        model.nrPointsUnconfigured ? 'Championship points are unavailable until a points profile is configured.' :
+        model.simpleScoring ? 'Points use the configured overall and class scales.' :
         raw && !raw.confirmed ? 'Points calculated on this site; not yet confirmed by MSA.' : '',
       graph: graph, rows: [], awards: [], notes: [], participation: null, qualification: '',
       eventLinks: calendarEvent ? calendarEvent.links : [], related: calendarEvent ? calendarEvent.related : [],
@@ -940,6 +1015,12 @@
         return { id: view, label: view === 'graph' ? 'Stage graph' : view === 'classification' ? 'Classification' : 'Stage times',
           href: url(id, view, true), selected: view === active };
       }) };
+    function overviewReason() {
+      var scoring = model.rallyesport.scoring;
+      return model.year > 2026 && scoring.status === 'unconfigured' ?
+        'No supported RS scoring rules are configured for this season.' :
+        scoring.reason || 'No championship scoring review is published for this event.';
+    }
     if (mode === 'rs') {
       var list = (model.rallyesport.entryLists || []).filter(function (row) { return row.eventId === eventId; })[0];
       display.receivedEntries = list || null;
@@ -970,6 +1051,8 @@
     if (source.pdf) display.sourceLinks.push({ label: 'Copy of the PDF', url: source.pdf });
     display.notes = (raw.notes || []).map(function (note) { return publicSourceNote(note, mode, raw); }).filter(Boolean);
     if (source.file) display.notes.unshift('Source: ' + source.file);
+    if (source.manualEntry === true) display.notes.unshift(source.file || source.url || source.description ?
+      'Classification entered manually.' : 'Classification entered manually; no source reference supplied.');
     if (event.countsForChampionship === false) display.notes.push('Non-scoring event: retained for event statistics, results and graphs; excluded from championship totals and round counts.');
     if (mode === 'rs') {
       var mapped = Array.from(new Set(Object.keys(raw.classMappings || {}).map(function (key) { return raw.classMappings[key]; })));
@@ -977,14 +1060,17 @@
       if (raw.entries.some(E.rallyeSportLaunchRS0))
         display.notes.push('Printed TEST category/status remains source evidence, not a supported championship class or status. No timing or source row was removed.');
       display.notes.push(raw.timingCalculation ?
-        'Totals and event/class positions are calculated from the supplied stage times plus penalties and checked against marshals Final Time. Source timing is preserved; official confirmation is separate.' :
+        'Totals and event/class positions are calculated from stage times plus penalties. Original timing is retained and checked against marshals Final Time; corrected values are recalculated. Official confirmation is separate.' :
+        source.manualEntry === true ? 'Manually entered finish order and timing are retained. Missing times stay missing; final positions are not inferred from stage sums.' :
         'Source records, finish order and timing are preserved. Missing times stay missing; final positions are not inferred from stage sums.');
       display.notes.push(raw.timingCalculation ?
         'Calculated event class positions are separate from championship class-role ranks.' :
-        'Printed class positions are source facts, not championship class-role ranks. The separate scoring order shows role-specific positions.');
+        'Printed class positions are source facts, not championship class-role ranks. ' +
+          (model.year > 2026 && !ready ? 'Championship scoring is unavailable.' :
+            'The separate scoring order shows role-specific positions.'));
       var minimum = rsStarterMinimumNote(model.rallyesport.scoring, model.year);
       if (minimum) display.notes.push(minimum);
-      if (!E.rallyeSportEntryPolicy(model.rallyesport)) display.notes.push('RS0 · Non-Scoring · No championship points or rank.');
+      if (model.year <= 2026 && !E.rallyeSportEntryPolicy(model.rallyesport)) display.notes.push('RS0 · Non-Scoring · No championship points or rank.');
     }
     var byCar = {};
     (score && score.entries || []).forEach(function (row) { byCar[row.car] = row; });
@@ -994,9 +1080,13 @@
       var original = raw.entries.filter(function (row) { return String(row.car) === entry.car; })[0], points = byCar[entry.car] || {};
       var row = { car: entry.car, pos: entry.pos, status: entry.status, driver: resultPerson(entry, 'driver', original),
         codriver: resultPerson(entry, 'codriver', original), cls: entry.cls, printedClass: entry.printedClass,
-        classNote: (mode === 'nr' || entry.classPosCalculated) && entry.printedClass !== entry.cls ? 'sheet: ' + entry.printedClass : '',
+        classNote: (mode === 'nr' || entry.classPosCalculated ||
+          (model.year > 2026 || model.rallyesport.simpleScoring) && original.scoredClass) &&
+          entry.printedClass !== entry.cls ? 'sheet: ' + entry.printedClass : '',
         classPos: entry.classPos, classPosCalculated: !!entry.classPosCalculated,
-        classPosClass: entry.classPosCalculated && E.normClass(entry.printedClass) !== E.normClass(entry.cls) ? entry.printedClass : '',
+        classPosClass: (entry.classPosCalculated || mode === 'rs' &&
+          (model.year > 2026 || model.rallyesport.simpleScoring) && original.scoredClass) &&
+          entry.classPos != null && E.normClass(entry.printedClass) !== E.normClass(entry.cls) ? entry.printedClass : '',
         vehicle: entry.vehicle || '', stages: entry.stagesCompleted == null ? null : entry.stagesCompleted,
         penalty: mode === 'nr' ? entry.pen == null ? '—' : E.fmtTime(entry.pen) : original.penalty || '—',
         total: mode === 'nr' ? entry.status === 'classified' ? entry.total == null ? '—' : E.fmtTime(entry.total, true) : entry.status : original.total || '—',
@@ -1022,14 +1112,18 @@
       if (mode === 'nr' && (entry.champDriver !== entry.driver || entry.champCodriver !== entry.codriver || entry.noCreditCodriver))
         row.credit = 'Points credited to ' + entry.champDriver + (entry.noCreditCodriver ? ' (no co-driver start counted)' : ' / ' + entry.champCodriver);
       ['driver', 'codriver'].forEach(function (role) {
-        var info = mode === 'rs' ? points[role + 'Eligibility'] || (entry[role] ? launchEligibility(original) : null) : null;
+        var info = mode === 'rs' ? points[role + 'Eligibility'] || (entry[role] ? launchEligibility(original, model.year) : null) : null;
         var credited = mode === 'nr' ? entry[role === 'driver' ? 'champDriver' : 'champCodriver'] &&
           !(role === 'codriver' && entry.noCreditCodriver) : entry[role];
         var amount = !ready || !credited ? null :
           mode === 'nr' ? entry.points ? entry.points.total : null : points[role + 'Points'] == null ? null : points[role + 'Points'];
-        var detail = mode === 'nr' ? !credited ? 'No championship credit' : entry.points ? entry.points.overall + '+' + entry.points.cls :
+        var detail = mode === 'nr' ? !credited ? 'No championship credit' :
+          model.simpleScoring && entry.points && entry.points.reason ? entry.points.reason :
+          entry.points ? entry.points.overall + '+' + entry.points.cls :
           entry.status === 'DNS' ? 'DNS · no championship award' : '' :
-          info ? info.status === 'eligible' ? info.scoringClass : 'RS0 · Non-Scoring' : 'Scoring status unavailable';
+          info ? model.rallyesport.simpleScoring ? info.reason ||
+            info.scoringClass + ' · ' + points[role + 'OverallPoints'] + '+' + points[role + 'ClassPoints'] :
+            info.status === 'eligible' ? info.scoringClass : 'RS0 · Non-Scoring' : 'Scoring status unavailable';
         var detailHelp = info && info.status !== 'eligible' ?
           'No championship points or rank.' : '';
         row.points.push({ role: role, points: amount, detail: detail, detailHelp: detailHelp });
@@ -1155,12 +1249,13 @@
     });
     if (mode === 'rs') rsAppearances(model, null, true).forEach(function (app) {
       var row = person(app.key, app.id, app.name), entry = app.entry, result = app.result;
-      var classPosition = rsClassPosition(result, entry), displayClass = resultClass(result, entry);
+      var classPosition = rsClassPosition(result, entry), displayClass = resultClass(model, result, entry);
       if (app.championshipRound && app.eligibility && app.eligibility.status !== 'eligible')
         sourceIneligible[app.key] = true;
       var event = model.rallyesport.events.filter(function (event) { return event.id === result.eventId; })[0];
       row.apps.push({ eventId: result.eventId, event: event ? event.name : result.eventId,
-        round: app.championshipRound ? event && event.roundNumber != null ? 'R' + event.roundNumber : 'Championship round' : 'Non-scoring event',
+        round: app.championshipRound === null ? 'Championship status unavailable' :
+          app.championshipRound ? event && event.roundNumber != null ? 'R' + event.roundNumber : 'Championship round' : 'Non-scoring event',
         day: '', order: model.rallyesport.events.indexOf(event), championship: app.championshipRound, role: app.role, car: String(entry.car),
         partner: entry[app.role === 'driver' ? 'codriver' : 'driver'],
         partnerHref: entry[(app.role === 'driver' ? 'codriver' : 'driver') + 'Known'] ?
@@ -1168,10 +1263,11 @@
         vehicle: rsVehicle(model, result, entry),
         cls: displayClass, classPos: classPosition.value, classPosCalculated: classPosition.calculated,
         currentFinalityConfirmed: !!result.currentFinalityConfirmed,
-        classPosClass: classPosition.calculated && E.normClass(entry['class']) !== E.normClass(displayClass) ? entry['class'] : '',
+        classPosClass: (classPosition.calculated || (model.year > 2026 || model.rallyesport.simpleScoring) && entry.scoredClass) &&
+          classPosition.value != null && E.normClass(entry['class']) !== E.normClass(displayClass) ? entry['class'] : '',
         status: entry.status, pos: entry.pos,
         points: app.championshipRound && typeof app.points === 'number' ? app.points : null, credited: false,
-        scoring: !app.championshipRound && !app.eligibility ? 'Non-scoring event' : scoringText(app.eligibility),
+        scoring: app.championshipRound === false && !app.eligibility ? 'Non-scoring event' : scoringText(app.eligibility),
         note: app.eligibility && app.eligibility.status !== 'eligible' ? 'RS0 · Non-Scoring. ' + ROLE_NOTE : '',
         href: href(model.year, mode, '/rallyesport/' + encodeURIComponent(result.id)),
         graphHref: href(model.year, mode, '/rallyesport/' + encodeURIComponent(result.id) + '/graph', { cars: entry.car }),
@@ -1191,7 +1287,8 @@
         row.entries.map(function (entry) { return entry.cls; })).filter(Boolean))).sort();
       row.cars = Array.from(new Set(apps.concat(row.entries).map(function (app) { return String(app.car); })));
       row.events = new Set(apps.map(function (app) { return app.eventId; })).size;
-      row.championshipEvents = new Set(apps.filter(function (app) { return app.championship; }).map(function (app) { return app.roundId || app.eventId; })).size;
+      row.championshipEvents = apps.some(function (app) { return app.championship === null; }) ? null :
+        new Set(apps.filter(function (app) { return app.championship; }).map(function (app) { return app.roundId || app.eventId; })).size;
       row.entered = mode === 'nr' && model.entryLists.length ? new Set(row.entries.map(function (entry) { return entry.eventId; })).size : null;
       ['driver', 'codriver'].forEach(function (role, i) {
         var source = tables && tables[mode === 'nr' ? role === 'driver' ? 'drivers' : 'codrivers' :
@@ -1204,7 +1301,7 @@
         var starts = mode === 'rs' && row.id ? rsStartFacts(model, row.id, role) : null;
         var hasRoleRound = apps.some(function (app) { return app.championship && app.role === role; });
         row.starts[i] = mode === 'nr' ? standing ? standing.starts : 0 :
-          starts ? starts.count == null && !hasRoleRound ? 0 : starts.count : null;
+          starts ? starts.count == null && !hasRoleRound && !starts.lowerBound ? 0 : starts.count : null;
         row.startsLowerBound[i] = !!(starts && starts.lowerBound);
       });
       var starts = directoryStarts(model, mode, row.id);
@@ -1222,7 +1319,8 @@
           '* RS0 · Non-Scoring; no championship points or rank.' : '',
       basis: 'Starts are counts shown in these tables; official eligibility is determined by the applicable rules and officials.' +
         (rows.some(function (row) { return row.startsCountLowerBound; }) ?
-          ' + means at least this many starts; other recorded appearances have unavailable classification status.' : ''),
+          ' + means at least this many starts; other recorded appearances have unavailable ' +
+            (model.year > 2026 ? 'championship or classification' : 'classification') + ' status.' : ''),
       note: mode === 'rs' ? ROLE_NOTE :
         'Entries, printed roles and credited starts are independent; missing entry coverage is not zero.' };
   }
@@ -1235,7 +1333,7 @@
       }).map(function (role) {
         var standing = model.standings[role === 'driver' ? 'drivers' : 'codrivers'].filter(function (row) { return row.id === id; })[0];
         var rounds = mode === 'nr' ? model.rounds : model.rallyesport.events.filter(function (event) {
-          return event.countsForChampionship !== false;
+          return rsChampionshipStatus(model, event) === true;
         }).map(function (event) {
           var result = model.rallyesport.results.filter(function (result) { return result.eventId === event.id; })[0];
           return result ? { id: result.id, eventId: event.id, n: event.roundNumber == null ? '?' : event.roundNumber } : null;
@@ -1264,7 +1362,8 @@
       startsLowerBound: mode === 'rs' && unknownStarts && starts > 0,
       stats: [
         ['Starts', unknownStarts && (mode !== 'rs' || !starts) ? null : starts], ['Event appearances', all.length],
-        ['Championship appearances', all.filter(function (app) { return app.championship; }).length],
+        ['Championship appearances', all.some(function (app) { return app.championship === null; }) ? null :
+          all.filter(function (app) { return app.championship; }).length],
         ['Finishes', finishes.length], ['Best result', positions.length ? E.ord(Math.min.apply(null, positions)) : null],
         ['Recorded 1st places', positions.length === finishes.length ? positions.filter(function (pos) { return pos === 1; }).length : null],
         ['Podiums', positions.length === finishes.length ? positions.filter(function (pos) { return pos <= 3; }).length : null],
@@ -1273,7 +1372,8 @@
       basis: (mode === 'nr' ? 'Finish and win statistics use credited championship roles.' :
         'Finish and win statistics use published source roles, including non-scoring events.') +
         ' Starts are counts shown in these tables; official eligibility is determined by the applicable rules and officials.' +
-        (mode === 'rs' && unknownStarts ? ' + means at least this many starts; other recorded appearances have unavailable classification status.' : ''),
+        (mode === 'rs' && unknownStarts ? ' + means at least this many starts; other recorded appearances have unavailable ' +
+          (seasons.some(function (season) { return season.year > 2026; }) ? 'championship or classification' : 'classification') + ' status.' : ''),
       note: mode === 'rs' ? ROLE_NOTE :
         'Printed and credited roles can differ; recorded starts and results use their own evidence.' };
   }
@@ -1302,7 +1402,8 @@
         if (model.msa && model.msa.url) points.links.push({ label: model.msa.label || 'MSA standings', url: model.msa.url });
       } else {
         points.paragraphs.push(rsStarterMinimumNote(model.rallyesport.scoring, model.year));
-        points.paragraphs.push('Provisional cumulative points include ready events only; blocked events are excluded, not scored as zero.');
+        if (model.rallyesport.scoring.provisionalStandings)
+          points.paragraphs.push('Provisional cumulative points include ready events only; blocked events are excluded, not scored as zero.');
       }
       display.sections.push(points, { title: 'Stage graphs', paragraphs: [
         'Graphs use this competition’s own stage axes and source times. Missing observations stay missing; published stage positions are not inferred.',
@@ -1327,7 +1428,7 @@
   var api = { home: home, nrHome: nrHome, rsHome: rsHome, standings: standings,
     directory: directory, profile: profile, information: information, sources: sources,
     result: result, eventResult: eventResult, resultGraph: resultGraph, resultTime: resultTime, resultMetrics: RESULT_METRICS,
-    orderedResultEntries: orderedResultEntries,
+    orderedResultEntries: orderedResultEntries, publicSourceNote: publicSourceNote,
     rsStarterMinimumNote: rsStarterMinimumNote, calendar: calendar, eventLinks: eventLinks,
     rsEventDate: rsEventDate,
     rsAppearances: rsAppearances, rsStartFacts: rsStartFacts, rsRoundsStarted: rsRoundsStarted, rsPersonRoundPoints: rsPersonRoundPoints };

@@ -55,6 +55,53 @@ test('class-order review needs evidence and an explicit complete-source confirma
   assert.match(api.viewRallyeSport(), /stale/);
   assert.match(harness({ ...E, rallyeSportClassOrderContractVersion: 0 }).api.entryContractError(), /RallyeSport scripts are missing or out of date/);
 });
+test('manual RS entry starts without invented status or source and accepts explicit row review', () => {
+  const { api, location, window } = harness();
+  api.setRender(() => {});
+  const data = api.workingDocs()['data/seasons/2026/season.json'].rallyesport;
+  const prior = F.copy(data.results[0]);
+  data.results = [];
+  location.hash = '#/rallyesport/events/rs-only';
+  let html = api.viewRallyeSport();
+  const add = html.match(/<button[^>]*data-act="([^"]+)"[^>]*id="rsAddClassification"/)[1];
+  api.acts[add]();
+  const result = data.results[0];
+  assert.equal(result.title, '');
+  assert.equal(result.status, '');
+  assert.deepEqual(JSON.parse(JSON.stringify(result.source)), { file: '', url: '', manualEntry: true });
+  location.hash = '#/rallyesport/events/rs-only/rows';
+  html = api.viewRallyeSport();
+  const addRow = html.match(/<button[^>]*data-act="([^"]+)"[^>]*>\+ Add classification row<\/button>/)[1];
+  api.acts[addRow]();
+  assert.equal(result.entries[0].class, '');
+  assert.equal(result.entries[0].status, 'unreviewed');
+  result.entries.pop();
+  Object.assign(result, { title: prior.title, status: prior.status, stages: prior.stages,
+    entries: prior.entries, notes: [] });
+  location.hash = '#/rallyesport/events/rs-only/source';
+  html = api.viewRallyeSport();
+  assert.match(html, /entered manually; a source reference is optional/);
+  const confirm = html.match(/<button[^>]*data-act="([^"]+)"[^>]*id="rsClassOrderConfirm"/)[1];
+  window.confirm = () => false;
+  api.acts[confirm]();
+  assert.equal(result.classOrderReview, undefined);
+  window.confirm = message => { assert.match(message, /complete manually entered classification/); return true; };
+  api.acts[confirm]();
+  assert.equal(result.classOrderReview.evidence, 'Administrator confirmed the complete manually entered classification.');
+  assert.equal(E.rallyeSportClassOrder(result).status, 'ready');
+  html = api.viewRallyeSport();
+  const finalityEvidence = html.match(/<span class="fl">Private confirmation evidence<\/span><textarea data-k="([^"]+)"/)[1];
+  const confirmFinality = html.match(/<button[^>]*data-act="([^"]+)"[^>]*>Confirm current finality<\/button>/)[1];
+  api.binds[finalityEvidence]('Synthetic explicit final confirmation');
+  window.confirm = () => true;
+  api.acts[confirmFinality]();
+  assert.equal(E.currentFinalityAccepted(result, 'rs', true), true);
+  const season = api.workingDocs()['data/seasons/2026/season.json'];
+  const projected = E.projectRallyeSport(data, season, api.workingDocs()['data/people.json']);
+  assert.equal(E.currentFinalityAccepted(projected.results[0], 'rs', false), true);
+  assert.equal(projected.results[0].currentFinalityReview.evidence, undefined);
+  assert.match(harness({ ...E, rallyeSportManualEntryContractVersion: 0 }).api.entryContractError(), /RallyeSport scripts are missing or out of date/);
+});
 test('Review & publish rejects a provisional replacement of a final RS event', () => {
   const { api } = harness();
   const doc = api.A.docs['data/seasons/2026/season.json'];
@@ -207,6 +254,8 @@ test('every topic renders escaped navigable evidence without editing or projecti
     assert.ok(html.includes('aria-label="Decision flow"'));
     assert.ok(html.includes('/blob/' + catalogue.baseline + '/'));
     assert.ok(html.includes('audited immutable revision'));
+    assert.match(html, /does not explain the v2 simple points profile/);
+    assert.doesNotMatch(html, /the only supported RS profile is 2026/);
     assert.ok(!html.includes('legacy baseline') && !html.includes('release branch'));
     assert.ok(!html.includes('data-k=') && !html.includes('data-act='));
   }

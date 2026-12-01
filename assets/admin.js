@@ -9,7 +9,10 @@
   var AI = window.NRAIImport;
   var MI = window.NRMembershipIdentifiers;
   var ROOT = document.getElementById('admin');
-  var SITE = 'data/site.json', PEOPLE = 'data/people.json', MEMBERSHIP_NUMBERS = 'data/membership-numbers.json';
+  var ADMIN_ASSET_QUERY = document.currentScript ? new URL(document.currentScript.src, document.baseURI).search : '';
+  var V2_HOST_CONTRACT = 'nrrally-v2-host-27';
+  var SITE = 'data/site.json', PEOPLE = 'data/people.json', MEMBERSHIP_NUMBERS = 'data/membership-numbers.json',
+    PREPARATION = 'data/v2-preparation.json';
   function seasonPath(y) { return 'data/seasons/' + y + '/season.json'; }
   function roundPath(y, id) { return 'data/seasons/' + y + '/rounds/' + id + '.json'; }
   function photoPath(id) { return 'data/people/' + id + '.jpg'; }
@@ -54,9 +57,13 @@
   }
 
   /* ------------------------------------------------------------------ state: the working copy of /data */
-  function newState() { return { mode: null, user: null, docs: {}, bins: {}, meta: {}, rev: null, admins: null, empty: false, photoCache: {}, dropPublic: [], year: null, open: {}, imp: null, history: null, lastCommit: null, rsClassOrderDrafts: {}, finalityDrafts: {} }; }
+  function newState() { return { mode: null, user: null, docs: {}, bins: {}, meta: {}, rev: null, admins: null, empty: false, photoCache: {}, dropPublic: [], year: null, open: {}, imp: null, history: null, lastCommit: null, rsClassOrderDrafts: {}, finalityDrafts: {}, rsTimingDrafts: {}, nrTimingDrafts: {}, nrStageInputs: {}, rsLinkDrafts: {}, timingReasons: [], timingReasonDrafts: {}, v2Revision: null, v2Resume: null, v2ProfileGuard: false, v2PhotoGuard: false, v2SiteGuard: false, preparationHandoff: null }; }
   var A = newState(), sessionVersion = 0;
-  function clearSession() { sessionVersion++; A = newState(); }
+  function clearSession() {
+    sessionVersion++; A = newState();
+    var frame = document.getElementById('adminV2Frame'); if (frame) frame.remove();
+    delete window.NRV2AdminHost;
+  }
   function checkSession(version, user) {
     var current = AUTH && AUTH.user();
     if (version !== sessionVersion || !current || !user || current.email !== user.email) throw new Error('The admin session changed. Sign in again.');
@@ -75,8 +82,13 @@
   function model(y) {
     y = y == null ? A.year : y;
     var s = season(y); if (!s) return null;
-    var rounds = {}; (s.rounds || []).forEach(function (r) { var raw = rawRound(r.id, y); if (raw && r.results) rounds[r.id] = raw; });
-    return E.buildSeason({ season: s, rounds: rounds, people: peopleDoc() });
+    if (!AI || typeof AI.nrRulesReviewRequired !== 'function')
+      throw new Error('The NR rules-review tools are missing or out of date. Reload the admin and all of its assets.');
+    var rounds = {}; (s.rounds || []).forEach(function (r) {
+      var raw = rawRound(r.id, y); if (raw && r.results) rounds[r.id] = raw;
+    });
+    return E.buildSeason({ season: s, rounds: rounds, people: peopleDoc(),
+      nrPointsUnconfigured: AI.nrRulesReviewRequired(s) });
   }
   function changes() {
     var out = [];
@@ -98,11 +110,373 @@
     Object.keys(A.docs).forEach(function (p) { if (!A.docs[p].deleted) docs[p] = A.docs[p].obj; });
     return docs;
   }
+  function timingHistoryMessage() { return A.timingReasons.length ? 'Reviewed: ' + A.timingReasons.join('; ') : ''; }
+  function preparationSeason(prep, id) {
+    return AI.preparationScope(prep, { seasonId: id }, workingDocs());
+  }
+  function recordTimingReason(reason) {
+    if (typeof reason !== 'string' || !reason.trim() || reason.length > 150 || /[\u0000-\u001f\u007f]/.test(reason))
+      throw new Error('Record a concise reason for this timing change before reviewing it.');
+    var next = 'Reviewed: ' + A.timingReasons.concat([reason.trim()]).join('; ');
+    if (next.length > 200) throw new Error('These History reasons exceed 200 characters. Publish or discard the existing reviewed batch first.');
+    A.timingReasons.push(reason.trim()); A.pubMsg = null;
+  }
+  async function openV2() {
+    if (A.mode !== 'live') throw new Error('Open v2 from the signed-in live admin, not simulation.');
+    if (pendingTiming()) throw new Error('Review or discard the pending timing draft before opening v2. It has not been changed.');
+    var resume = changes().length > 0;
+    if (resume && (!A.v2Resume || A.v2Resume !== norm({ revision: A.v2Revision, documents: workingDocs(), bins: A.bins })))
+      throw new Error('Publish or discard existing admin edits before opening v2. They have not been changed.');
+    var version = sessionVersion, user = A.user;
+    var before = revOf(await fs('GET', '/config/revision', null, { allow404: true }));
+    checkSession(version, user);
+    if (resume && A.v2Resume !== norm({ revision: A.v2Revision, documents: workingDocs(), bins: A.bins }))
+      throw new Error('The staged admin edits changed while v2 was opening. Review them before continuing.');
+    if (!resume) await liveLoad(version, user);
+    if (!before || !A.rev || before.updateTime !== A.rev.updateTime)
+      throw new Error(resume ? 'The database changed since these v2 changes were reviewed. Preserve your edits and reload before reviewing them again.' :
+        'The database changed while v2 was opening. Open it again to read a consistent working copy.');
+    requireEntryContract();
+    if (!resume) A.v2Revision = A.rev.n;
+    A.v2Resume = null;
+    var frame = document.createElement('iframe');
+    frame.id = 'adminV2Frame'; frame.title = 'NRRally v2 administration';
+    frame.style.cssText = 'position:fixed;inset:0;width:100%;height:100%;border:0;z-index:10000';
+    function read() {
+      checkSession(version, user);
+      if (A.mode !== 'live' || document.getElementById('adminV2Frame') !== frame)
+        throw new Error('This v2 workspace is no longer attached to the signed-in admin.');
+      return { revision: A.v2Revision, actor: A.user.email, documents: clone(workingDocs()) };
+    }
+    window.NRV2AdminHost = {
+      contract: V2_HOST_CONTRACT,
+      read: function (contract) {
+        if (contract !== V2_HOST_CONTRACT)
+          throw new Error('The v2 workspace and admin versions do not match. Close old admin tabs and reload.');
+        return read();
+      },
+      stage: function (input, contract) {
+        if (contract !== V2_HOST_CONTRACT)
+          throw new Error('The v2 workspace and admin versions do not match. Close old admin tabs and reload.');
+        var current = read();
+        if (input.source.revision !== current.revision || norm(input.source.documents) !== norm(current.documents))
+          throw new Error('The admin working copy changed. Refresh and review this edit again.');
+        var seasonCreate = input.category === 'season-create', worksheetConvert = input.category === 'worksheet-convert';
+        var simpleScoring = input.category === 'simple-scoring', classAssignments = input.category === 'class-assignments';
+        var calendarWorksheet = input.category === 'calendar-worksheet', calendarUpdate = input.category === 'calendar-update';
+        var personCreate = input.category === 'person-create';
+        var personNumbers = input.category === 'person-numbers';
+        var personIdentity = input.category === 'person-identity';
+        var personPhoto = input.category === 'person-photo';
+        var finalityConfirmation = input.category === 'finality-confirm';
+        var activeRallyUpdate = input.category === 'active-rally-update';
+        var siteBasics = input.category === 'site-basics';
+        var siteLink = input.category === 'site-link';
+        var seasonCreatePath = seasonCreate && input.seasonCreate && seasonPath(input.seasonCreate.year);
+        var worksheetSpec = worksheetConvert && input.worksheetConversion;
+        var worksheet = worksheetSpec && (current.documents[PREPARATION] && current.documents[PREPARATION].worksheets || [])
+          .filter(function (item) { return item.programmeId === worksheetSpec.programmeId; })[0];
+        var worksheetRoundPath = worksheet && worksheet.mode === 'nr' && roundPath(worksheet.year, worksheet.targetId);
+        if (!input.documents || !Array.isArray(input.changedPaths) || !input.changedPaths.length && !personPhoto ||
+          Object.keys(current.documents).some(function (path) { return !Object.prototype.hasOwnProperty.call(input.documents, path); }) ||
+          Object.keys(input.documents).some(function (path) {
+            return !Object.prototype.hasOwnProperty.call(current.documents, path) && path !== PREPARATION &&
+              !(personNumbers && path === MEMBERSHIP_NUMBERS) &&
+              path !== seasonCreatePath && path !== worksheetRoundPath;
+          }))
+          throw new Error('V2 cannot replace or remove working documents.');
+        var changed = Object.keys(input.documents).filter(function (path) {
+          return !Object.prototype.hasOwnProperty.call(current.documents, path) ||
+            norm(input.documents[path]) !== norm(current.documents[path]);
+        });
+        var sportsYears = [], reconciliation = input.category === 'adjustment-reconcile';
+        var adjustment = input.category === 'adjustment' || reconciliation;
+        if (input.category !== undefined && !adjustment && !seasonCreate && !worksheetConvert && !simpleScoring && !classAssignments && !calendarWorksheet && !calendarUpdate && !personCreate && !personNumbers && !personIdentity && !personPhoto && !finalityConfirmation && !activeRallyUpdate && !siteBasics && !siteLink)
+          throw new Error('Unsupported v2 change category.');
+        if (changed.sort().join('\n') !== input.changedPaths.slice().sort().join('\n') ||
+          changed.some(function (path) {
+            if ((seasonCreate || activeRallyUpdate || siteBasics || siteLink) && path === SITE) return false;
+            if (path === PREPARATION || path === PEOPLE || personNumbers && path === MEMBERSHIP_NUMBERS) return false;
+            var match = /^data\/seasons\/(\d{4})\/(?:season|rounds\/[^/]+)\.json$/.exec(path);
+            if (!match || +match[1] < 2026) return true;
+            sportsYears.push(match[1]);
+            return false;
+          }) || new Set(sportsYears).size > 1 ||
+          changed.indexOf(PEOPLE) >= 0 && changed.length !== 1 ||
+          activeRallyUpdate && (changed.length !== 1 || changed[0] !== SITE) ||
+          siteBasics && (changed.length !== 1 || changed[0] !== SITE) ||
+          siteLink && (changed.length !== 1 || changed[0] !== SITE) ||
+          personPhoto && (changed.length > 1 || changed.length && changed[0] !== PEOPLE) ||
+          personNumbers && (changed.length !== 1 || changed[0] !== MEMBERSHIP_NUMBERS) ||
+          changed.indexOf(PREPARATION) >= 0 && changed.length !== 1 && !adjustment && !simpleScoring && !classAssignments && !calendarWorksheet ||
+          adjustment && (changed.indexOf(PREPARATION) < 0 || changed.indexOf(PEOPLE) >= 0) ||
+          reconciliation && changed.length !== 1 ||
+          seasonCreate && (changed.length !== 2 || changed.indexOf(SITE) < 0 || changed.indexOf(seasonCreatePath) < 0))
+          throw new Error('This v2 change includes unsupported working documents.');
+        if (seasonCreate) {
+          var spec = input.seasonCreate;
+          if (!spec || Object.keys(spec).sort().join(',') !== 'from,makeCurrent,year')
+            throw new Error('Review the empty season settings.');
+          var expected = AI.createEmptySeason(current.documents, spec.year, spec.from, spec.makeCurrent);
+          if (norm(input.documents[SITE]) !== norm(expected.site) ||
+              norm(input.documents[seasonCreatePath]) !== norm(expected.season))
+            throw new Error('The new season does not match the reviewed empty calendar.');
+        }
+        if (worksheetConvert) {
+          if (!worksheetSpec || Object.keys(worksheetSpec).join(',') !== 'programmeId' ||
+              typeof worksheetSpec.programmeId !== 'string')
+            throw new Error('Review the saved worksheet before creating a classification.');
+          var conversion = AI.materializePreparationWorksheet(current.documents, worksheetSpec.programmeId);
+          if (norm(changed) !== norm(conversion.changedPaths.slice().sort()) ||
+              changed.some(function (path) { return norm(input.documents[path]) !== norm(conversion.documents[path]); }))
+            throw new Error('The classification does not match the reviewed worksheet.');
+        }
+        if (calendarWorksheet) {
+          var calendarSpec = input.calendarWorksheet;
+          if (!calendarSpec || Object.keys(calendarSpec).sort().join(',') !== 'championship,programmeId' ||
+              typeof calendarSpec.programmeId !== 'string')
+            throw new Error('Review the planned rally and worksheet.');
+          var calendarChange = AI.createPreparationCalendarWorksheet(current.documents,
+            calendarSpec.programmeId, calendarSpec.championship);
+          if (norm(changed) !== norm(calendarChange.changedPaths.slice().sort()) ||
+              changed.some(function (path) { return norm(input.documents[path]) !== norm(calendarChange.documents[path]); }))
+            throw new Error('The calendar changes do not match the reviewed plan.');
+        }
+        if (calendarUpdate) {
+          var updateSpec = input.calendarUpdate;
+          if (!updateSpec || Object.keys(updateSpec).sort().join(',') !== 'eventId,patch,seasonId')
+            throw new Error('Review the rally calendar details.');
+          var calendarEdit = AI.updateWorkingCalendarEvent(current.documents,
+            updateSpec.seasonId, updateSpec.eventId, updateSpec.patch);
+          if (norm(changed) !== norm(calendarEdit.changedPaths.slice().sort()) ||
+              changed.some(function (path) { return norm(input.documents[path]) !== norm(calendarEdit.documents[path]); }))
+            throw new Error('The calendar changes do not match the reviewed details.');
+        }
+        if (simpleScoring) {
+          var scoringSpec = input.simpleScoring;
+          if (!scoringSpec || Object.keys(scoringSpec).sort().join(',') !== 'policyId,seasonId' ||
+              typeof scoringSpec.seasonId !== 'string' || typeof scoringSpec.policyId !== 'string')
+            throw new Error('Review the saved points and car classes before applying them.');
+          var scoringChange = AI.applyPreparationSimpleScoring(current.documents, scoringSpec.seasonId, scoringSpec.policyId);
+          if (norm(changed) !== norm(scoringChange.changedPaths.slice().sort()) ||
+              changed.some(function (path) { return norm(input.documents[path]) !== norm(scoringChange.documents[path]); }))
+            throw new Error('The scoring changes do not match the reviewed points and class drafts.');
+        }
+        if (classAssignments) {
+          var classSpec = input.classAssignments;
+          if (!classSpec || Object.keys(classSpec).join(',') !== 'seasonId' || typeof classSpec.seasonId !== 'string')
+            throw new Error('Review the saved car classes before applying them.');
+          var classChange = AI.applyPreparationClasses(current.documents, classSpec.seasonId);
+          if (norm(changed) !== norm(classChange.changedPaths.slice().sort()) ||
+              changed.some(function (path) { return norm(input.documents[path]) !== norm(classChange.documents[path]); }))
+            throw new Error('The class changes do not match the reviewed drafts.');
+        }
+        if (adjustment) {
+          if (typeof input.reason !== 'string' || !input.reason.trim())
+            throw new Error('Record a reason for this adjustment review.');
+          var beforePrep = clone(current.documents[PREPARATION] || { version: 1, events: [], programmes: [], entries: [] });
+          var afterPrep = clone(input.documents[PREPARATION]);
+          var oldAdjustments = beforePrep.adjustments || [], newAdjustments = afterPrep.adjustments || [];
+          var oldArchive = beforePrep.adjustmentArchive || [], newArchive = afterPrep.adjustmentArchive || [];
+          delete beforePrep.adjustments; delete afterPrep.adjustments;
+          delete beforePrep.adjustmentArchive; delete afterPrep.adjustmentArchive;
+          if (norm(beforePrep) !== norm(afterPrep)) throw new Error('An adjustment cannot change other private preparation.');
+          function adjustmentKey(item) { return JSON.stringify([item.year, item.mode, item.resultId, item.car]); }
+          var oldByKey = new Map(oldAdjustments.map(function (item) { return [adjustmentKey(item), item]; }));
+          var newByKey = new Map(newAdjustments.map(function (item) { return [adjustmentKey(item), item]; }));
+          var keys = new Set(Array.from(oldByKey.keys()).concat(Array.from(newByKey.keys())));
+          var modified = Array.from(keys).filter(function (key) { return norm(oldByKey.get(key)) !== norm(newByKey.get(key)); });
+          if (modified.length !== 1) throw new Error('Review exactly one adjustment record.');
+          var key = modified[0], archived = newArchive[newArchive.length - 1];
+          if (reconciliation ? !oldByKey.has(key) || newByKey.has(key) ||
+              newArchive.length !== oldArchive.length + 1 ||
+              norm(newArchive.slice(0, -1)) !== norm(oldArchive) || !archived ||
+              norm(archived.record) !== norm(oldByKey.get(key)) ||
+              archived.actor !== current.actor || archived.reason !== input.reason.trim() :
+              !newByKey.has(key) || norm(oldArchive) !== norm(newArchive) ||
+              sportsYears.some(function (year) { return +year !== newByKey.get(key).year; }))
+            throw new Error('Review exactly one adjustment record in its own season.');
+        }
+        if (finalityConfirmation) {
+          var finalitySpec = input.finalityConfirmation;
+          if (!finalitySpec || Object.keys(finalitySpec).sort().join(',') !== 'mode,note,resultId,year')
+            throw new Error('Review the exact classification before confirming finality.');
+          var finalityChange = AI.confirmWorkingFinality(current.documents, finalitySpec.year,
+            finalitySpec.mode, finalitySpec.resultId, finalitySpec.note);
+          if (norm(changed) !== norm(finalityChange.changedPaths.slice().sort()) ||
+              changed.some(function (path) { return norm(input.documents[path]) !== norm(finalityChange.documents[path]); }))
+            throw new Error('The classification finality does not match the reviewed confirmation.');
+        }
+        if (activeRallyUpdate) {
+          var rallySpec = input.activeRallyUpdate;
+          if (!rallySpec || Object.keys(rallySpec).sort().join(',') !== 'enabled,name,url')
+            throw new Error('Review the active-rally notice.');
+          var rallyChange = AI.updateWorkingActiveRally(current.documents, rallySpec.enabled, rallySpec.name, rallySpec.url);
+          if (norm(changed) !== norm(rallyChange.changedPaths.slice().sort()) ||
+              norm(input.documents[SITE]) !== norm(rallyChange.documents[SITE]))
+            throw new Error('The active-rally notice does not match the reviewed change.');
+        }
+        if (siteBasics) {
+          var basicsChange = AI.updateWorkingSiteBasics(current.documents, input.siteBasics);
+          if (norm(changed) !== norm(basicsChange.changedPaths.slice().sort()) ||
+              norm(input.documents[SITE]) !== norm(basicsChange.documents[SITE]))
+            throw new Error('The site text does not match the reviewed change.');
+        }
+        if (siteLink) {
+          var linkSpec = input.siteLink;
+          if (!linkSpec || Object.keys(linkSpec).sort().join(',') !== 'index,kind,patch')
+            throw new Error('Review the site link details.');
+          var linkChange = AI.updateWorkingSiteLink(current.documents, linkSpec.kind, linkSpec.index, linkSpec.patch);
+          if (norm(changed) !== norm(linkChange.changedPaths.slice().sort()) ||
+              norm(input.documents[SITE]) !== norm(linkChange.documents[SITE]))
+            throw new Error('The site link does not match the reviewed change.');
+        }
+        var photoChange;
+        if (personPhoto) {
+          var photoSpec = input.personPhoto;
+          if (!photoSpec || Object.keys(photoSpec).sort().join(',') !== 'b64,personId')
+            throw new Error('Review the competitor photo.');
+          photoChange = AI.updateWorkingPersonPhoto(current.documents, photoSpec.personId, photoSpec.b64);
+          if (norm(changed) !== norm(photoChange.changedPaths.slice().sort()) ||
+              norm(input.documents[PEOPLE]) !== norm(photoChange.documents[PEOPLE]))
+            throw new Error('The competitor photo does not match the reviewed change.');
+        } else if (personNumbers) {
+          var numbersSpec = input.personNumbers;
+          if (!numbersSpec || Object.keys(numbersSpec).sort().join(',') !== 'msaNumber,personId,rsNumbers')
+            throw new Error('Review the private competitor numbers.');
+          var expectedNumbers = MI.updateNumbers(current.documents[MEMBERSHIP_NUMBERS], current.documents[PEOPLE],
+            numbersSpec.personId, numbersSpec.msaNumber, numbersSpec.rsNumbers);
+          if (!expectedNumbers || norm(input.documents[MEMBERSHIP_NUMBERS]) !== norm(expectedNumbers))
+            throw new Error('The private competitor numbers do not match the reviewed change.');
+        } else if (personIdentity) {
+          var identitySpec = input.personIdentity;
+          if (!identitySpec || Object.keys(identitySpec).sort().join(',') !== 'aliases,name,personId')
+            throw new Error('Review the competitor name and alternate spellings.');
+          var identityChange = AI.updateWorkingPersonIdentity(current.documents,
+            identitySpec.personId, identitySpec.name, identitySpec.aliases);
+          if (norm(changed) !== norm(identityChange.changedPaths.slice().sort()) ||
+              norm(input.documents[PEOPLE]) !== norm(identityChange.documents[PEOPLE]))
+            throw new Error('The competitor identity does not match the reviewed change.');
+        } else if (personCreate) {
+          var personSpec = input.personCreate;
+          if (!personSpec || Object.keys(personSpec).sort().join(',') !== 'bio,name')
+            throw new Error('Review the new competitor profile.');
+          var personChange = AI.createWorkingPerson(current.documents, personSpec.name, personSpec.bio);
+          if (norm(changed) !== norm(personChange.changedPaths.slice().sort()) ||
+              norm(input.documents[PEOPLE]) !== norm(personChange.documents[PEOPLE]))
+            throw new Error('The competitor profile does not match the reviewed change.');
+        } else if (changed[0] === PEOPLE) {
+          var beforePeople = clone(current.documents[PEOPLE]), afterPeople = clone(input.documents[PEOPLE]);
+          if (!Array.isArray(beforePeople.people) || !Array.isArray(afterPeople.people) ||
+              beforePeople.people.length !== afterPeople.people.length)
+            throw new Error('V2 can only update an existing biography.');
+          var beforeRows = beforePeople.people, afterRows = afterPeople.people, bioChanges = 0;
+          delete beforePeople.people; delete afterPeople.people;
+          if (norm(beforePeople) !== norm(afterPeople)) throw new Error('V2 cannot change other profile data.');
+          beforeRows.forEach(function (before, i) {
+            var after = afterRows[i], oldBio = before.bio, newBio = after && after.bio;
+            if (!after) throw new Error('The profile is missing.');
+            delete before.bio; delete after.bio;
+            if (norm(before) !== norm(after)) throw new Error('V2 cannot change identity or other profile data.');
+            if (oldBio !== newBio) {
+              if (typeof newBio !== 'string' || newBio.length > 700) throw new Error('The profile biography is invalid.');
+              bioChanges++;
+            }
+          });
+          if (bioChanges !== 1) throw new Error('Review exactly one biography change.');
+        }
+        var errors = AI.validateDocuments(input.documents).filter(function (issue) { return issue.level === 'error'; });
+        if (errors.length) throw new Error(errors.map(function (issue) { return issue.path + ': ' + issue.msg; }).join('\n'));
+        if (finalityConfirmation) recordTimingReason('Confirmed ' + finalitySpec.mode.toUpperCase() + ' classification final');
+        if (!seasonCreate && !personNumbers && !personPhoto && !finalityConfirmation && !activeRallyUpdate && !siteBasics && !siteLink && (adjustment || simpleScoring || classAssignments || changed[0] !== PREPARATION && changed[0] !== PEOPLE))
+          recordTimingReason(input.reason);
+        changed.forEach(function (path) { putDoc(path, clone(input.documents[path])); });
+        if (photoChange && photoChange.photo) {
+          var photo = photoChange.photo, path = photoPath(photo.id);
+          var originalPeople = A.docs[PEOPLE] && A.docs[PEOPLE].orig ? JSON.parse(A.docs[PEOPLE].orig) : null;
+          var originalPerson = originalPeople && (originalPeople.people || []).filter(function (person) { return person.id === photo.id; })[0];
+          if (photo.deleted && A.bins[path] && !A.bins[path].deleted &&
+              (!originalPerson || originalPerson.photo !== 'db:' + photo.id)) delete A.bins[path];
+          else A.bins[path] = photo.deleted ? { deleted: true } : { b64: photo.b64, deleted: false };
+        }
+        if (personCreate || personIdentity) A.v2ProfileGuard = true;
+        if (personPhoto) A.v2PhotoGuard = true;
+        if (siteBasics || siteLink || activeRallyUpdate) A.v2SiteGuard = true;
+        A.v2Revision++; updateBadge();
+        return A.v2Revision;
+      },
+      close: function (unfinished, publishReview) {
+        read();
+        if (unfinished && !window.confirm('Unfinished v2 input cells will be lost when this workspace closes. Reviewed changes remain staged in the existing admin. Close anyway?')) return;
+        A.v2Resume = norm({ revision: A.v2Revision, documents: workingDocs(), bins: A.bins });
+        frame.remove(); delete window.NRV2AdminHost;
+        if (publishReview) go('#/publish'); else render();
+      },
+      handoff: function (unfinished, programmeId) {
+        read();
+        var prep = getDoc(PREPARATION);
+        var plan = prep && prep.programmes.filter(function (item) { return item.id === programmeId; })[0];
+        var target = plan && preparationSeason(prep, plan.seasonId);
+        if (!target || years().indexOf(target.year) < 0 || !season(target.year))
+          throw new Error('The saved private preparation could not be found. Review it again before opening results.');
+        if (unfinished && !window.confirm('Unfinished v2 inputs will be lost. Reviewed preparation remains staged in the existing admin. Continue?')) return;
+        A.preparationHandoff = programmeId;
+        frame.remove(); delete window.NRV2AdminHost;
+        A.year = target.year;
+        go(target.mode === 'nr' ? '#/results' : '#/rallyesport/events');
+      },
+      handoffSeason: function (unfinished, seasonId) {
+        read();
+        var prep = getDoc(PREPARATION);
+        var target = preparationSeason(prep, seasonId);
+        if (!target || !prep || !(prep.seasons || []).some(function (item) { return item.id === seasonId; }))
+          throw new Error('The saved private season plan could not be found.');
+        if (unfinished && !window.confirm('Unfinished v2 inputs will be lost. Reviewed preparation remains staged in the existing admin. Continue?')) return;
+        frame.remove(); delete window.NRV2AdminHost;
+        if (years().indexOf(target.year) >= 0 && season(target.year)) {
+          A.year = target.year;
+          go('#/season');
+        } else {
+          A.newSeason = { year: target.year, from: years()[0], current: false };
+          go('#/');
+          toast('Review the prefilled year under Start the next season. No season has been created yet.', 'good');
+        }
+      },
+      openLegacy: function (unfinished, section, sourceId, selectedYear) {
+        read();
+        var routes = { competitors: '#/competitors', site: '#/site', history: '#/history', backups: '#/' };
+        var destination = Object.prototype.hasOwnProperty.call(routes, section) ? routes[section] : null;
+        if (section === 'person') {
+          if (typeof sourceId !== 'string' || !sourceId) throw new Error('A competitor identity is required.');
+          var matches = (getDoc(PEOPLE) && getDoc(PEOPLE).people || []).filter(function (person) {
+            return person.id === sourceId;
+          });
+          if (matches.length !== 1) throw new Error('The competitor is missing or ambiguous. Refresh before editing.');
+          if (!/^\d{4}$/.test(String(selectedYear)) || years().indexOf(+selectedYear) < 0 || !season(+selectedYear))
+            throw new Error('Establish the selected season in the existing admin before editing its competitor classes.');
+          destination = '#/competitor/' + encodeURIComponent(sourceId);
+        }
+        if (!destination) throw new Error('This existing admin section is not supported.');
+        if (unfinished && !window.confirm('Unfinished v2 inputs will be lost. Reviewed changes remain staged in the existing admin. Continue?')) return;
+        if (section === 'person') A.year = +selectedYear;
+        frame.remove(); delete window.NRV2AdminHost;
+        go(destination);
+      }
+    };
+    frame.src = '../assets/admin-v2/admin.html' + ADMIN_ASSET_QUERY;
+    document.body.appendChild(frame);
+  }
+  function pendingTiming() {
+    return Object.keys(A.rsTimingDrafts).length + Object.keys(A.nrTimingDrafts).length + Object.keys(A.nrStageInputs).length;
+  }
   function membershipContractError() {
     return !MI || MI.version !== 1 ? 'The private membership-number tools are missing or out of date. Reload the admin and all of its assets before using this feature.' : '';
   }
   function entryContractError() {
-    if (!E || E.rallyeSportRawTimingContractVersion !== 1 || typeof E.ingestRallyeSportTiming !== 'function') {
+    if (!E || E.rallyeSportRawTimingContractVersion !== 1 || typeof E.ingestRallyeSportTiming !== 'function' ||
+      E.rallyeSportTimingCorrectionContractVersion !== 1 || typeof E.correctRallyeSportTiming !== 'function' ||
+      typeof E.correctNrTiming !== 'function' || typeof E.linkRallyeSportTiming !== 'function' ||
+      typeof E.syncLinkedRallyeSportTiming !== 'function') {
       return 'RS timing scripts are missing or out of date. Refresh before restoring or publishing; nothing has been published.';
     }
     if (!E || E.rallyeSportEntryListContractVersion !== 1 || typeof E.validateRallyeSportEntryLists !== 'function') {
@@ -113,7 +487,8 @@
     }
     if (E.rallyeSportContractVersion !== 2 || typeof E.validateRallyeSport !== 'function' || typeof E.projectRallyeSport !== 'function' ||
       typeof E.rallyeSportEntryPolicy !== 'function' || typeof E.rallyeSportLaunchRS0 !== 'function' ||
-      E.rallyeSportClassOrderContractVersion !== 1 || typeof E.rallyeSportClassOrder !== 'function' ||
+      E.rallyeSportClassOrderContractVersion !== 1 || E.rallyeSportManualEntryContractVersion !== 1 ||
+      typeof E.rallyeSportClassOrder !== 'function' ||
       typeof E.rallyeSportClassOrderDigest !== 'function') {
       return 'RallyeSport scripts are missing or out of date. Refresh this page with Ctrl+Shift+R before restoring or publishing; nothing has been published.';
     }
@@ -126,7 +501,11 @@
     }
     if (!E || E.entryContractVersion !== 2 || typeof E.validateEntryLists !== 'function' || typeof E.entryEvidenceLoss !== 'function' ||
       !AI || AI.entryContractVersion !== 2 || typeof AI.validateDocuments !== 'function' ||
-      typeof E.finalityDowngrade !== 'function' || typeof AI.keepNrComparisonOnFinalReplacement !== 'function') {
+      typeof E.finalityDowngrade !== 'function' || typeof AI.keepNrComparisonOnFinalReplacement !== 'function' ||
+      AI.preparationContractVersion !== 1 || typeof AI.validatePreparation !== 'function' ||
+      typeof AI.preparationCatalog !== 'function' || typeof AI.preparationScope !== 'function' ||
+      typeof AI.preparationSourceId !== 'function' ||
+      typeof AI.nrRulesReviewRequired !== 'function' || typeof AI.confirmSupportedNrRules !== 'function') {
       return 'Entry-aware scripts are missing or out of date. Refresh this page with Ctrl+Shift+R before restoring or publishing; nothing has been published.';
     }
     return membershipContractError();
@@ -136,14 +515,27 @@
     var err = entryContractError();
     if (err) return [{ level: 'error', path: SITE, msg: err }];
     var issues = AI.validateDocuments(workingDocs());
+    if (pendingTiming()) issues.push({ level: 'error', path: SITE,
+      msg: 'Review or discard the pending timing correction before publishing.' });
     changes().forEach(function (change) {
       if (change.kind !== 'update' || change.binary) return;
       var isRound = /^data\/seasons\/\d+\/rounds\/.+\.json$/.test(change.path);
       if (!isRound && !/^data\/seasons\/\d+\/season\.json$/.test(change.path)) return;
       var before = JSON.parse(change.before), after = getDoc(change.path);
       function checkReplacement(prior, result, mode) {
-        if (E.finalityDowngrade(prior, result, mode)) issues.push({ level: 'error', path: change.path,
-          msg: result.id + ': A provisional sheet cannot replace an already-final classification.' });
+        var restoringReview = false;
+        if (A.undoMsg && E.currentFinalityAccepted(prior, mode, true) &&
+            !Object.prototype.hasOwnProperty.call(result, 'currentFinalityReview')) {
+          var withoutReview = clone(prior); delete withoutReview.currentFinalityReview;
+          restoringReview = norm(withoutReview) === norm(result);
+        }
+        if (E.finalityDowngrade(prior, result, mode) && !restoringReview) {
+          var needsReconfirmation = A.v2Revision !== null && E.currentFinalityAccepted(prior, mode, true) &&
+            E.sourceFinality(prior, mode) === E.sourceFinality(result, mode);
+          issues.push({ level: 'error', path: change.path, msg: result.id + (needsReconfirmation ?
+            ': This edit invalidated the earlier finality confirmation. Open v2 and confirm the corrected classification as final before publishing.' :
+            ': A provisional sheet cannot replace an already-final classification.') });
+        }
       }
       if (isRound) {
         checkReplacement(before, after, 'nr');
@@ -169,6 +561,7 @@
     if (p === SITE) return 'Site & info';
     if (p === PEOPLE) return 'Competitors';
     if (p === MEMBERSHIP_NUMBERS) return 'Private membership numbers';
+    if (p === PREPARATION) return 'Private rally preparation';
     if ((m = p.match(/^data\/seasons\/(\d+)\/season\.json$/))) return m[1] + ' season settings & calendar';
     if ((m = p.match(/^data\/seasons\/(\d+)\/rounds\/(.+)\.json$/))) return m[1] + ' ' + m[2] + ' results';
     if ((m = p.match(/^data\/people\/(.+)\.\w+$/))) return 'Photo: ' + m[1];
@@ -351,6 +744,7 @@
     if (path === SITE) return 'site';
     if (path === PEOPLE) return 'people';
     if (path === MEMBERSHIP_NUMBERS) return 'membership_numbers';
+    if (path === PREPARATION) return 'v2_preparation';
     if ((m = path.match(/^data\/seasons\/(\d+)\/season\.json$/))) return 'season_' + m[1];
     if ((m = path.match(/^data\/seasons\/(\d+)\/rounds\/(.+)\.json$/))) return 'round_' + m[1] + '_' + m[2];
     throw new Error('No database id for ' + path);
@@ -360,6 +754,7 @@
     if (id === 'site') return SITE;
     if (id === 'people') return PEOPLE;
     if (id === 'membership_numbers') return MEMBERSHIP_NUMBERS;
+    if (id === 'v2_preparation') return PREPARATION;
     if ((m = id.match(/^season_(\d+)$/))) return seasonPath(m[1]);
     if ((m = id.match(/^round_(\d+)_(.+)$/))) return roundPath(m[1], m[2]);
     return null;
@@ -427,11 +822,15 @@
      removed; nothing is saved until you publish. Photos from a backup are staged too. */
   async function stageAll(set) {
     requireEntryContract();
+    if (pendingTiming()) throw new Error('Review or discard the pending timing correction before restoring data.');
     var incoming = Object.assign({}, set.docs);
     if (MI) {
       var protectedNumbers = MI.preservePrivateFields(getDoc(MEMBERSHIP_NUMBERS), incoming[MEMBERSHIP_NUMBERS]);
       if (protectedNumbers) incoming[MEMBERSHIP_NUMBERS] = protectedNumbers;
     }
+    if (getDoc(PREPARATION) && JSON.stringify(getDoc(PREPARATION)) !== JSON.stringify(incoming[PREPARATION] || null) &&
+      !window.confirm('This backup replaces or removes saved private rally preparation. Review the differences before publishing. Restore anyway?'))
+      throw new Error('Backup restore cancelled; private preparation retained.');
     var rsLoss = rallyeSportReplacementLoss(set.docs);
     var entryLoss = Object.keys(A.docs).some(function (p) {
       var before = A.docs[p].obj, after = incoming[p];
@@ -472,6 +871,7 @@
     return b;
   }
   async function backupText() {
+    if (pendingTiming()) throw new Error('Review or discard the pending timing correction before downloading a backup.');
     var out = { format: 'nr-rally-backup', version: 1, exportedAt: new Date().toISOString(), exportedBy: A.user ? A.user.email : 'demo', docs: {}, photos: {} };
     Object.keys(A.docs).sort().forEach(function (p) { if (!A.docs[p].deleted) out.docs[p] = A.docs[p].obj; });
     var ppl = ((out.docs[PEOPLE] || {}).people) || [];
@@ -517,7 +917,7 @@
       var name = NAME + 'photos/' + photoIdOf(c.path);
       W.push(c.kind === 'delete' ? { 'delete': name } : { update: { name: name, fields: fsFields({ b64: c.b64, type: 'image/jpeg', updatedAt: now }) } });
     });
-    if (list.some(function (c) { return !c.binary && c.path !== MEMBERSHIP_NUMBERS; }))
+    if (list.some(function (c) { return !c.binary && c.path !== MEMBERSHIP_NUMBERS && c.path !== PREPARATION; }))
       publicDocs().forEach(function (d) { W.push({ update: { name: NAME + 'public/' + d.id, fields: fsFields({ json: d.json, updatedAt: now }) } }); });   // 3. the published copy
     var removedSeasons = list.filter(function (c) { return c.kind === 'delete' && /^data\/seasons\/\d+\/season\.json$/.test(c.path); }).map(function (c) { return 'season_' + c.path.split('/')[2]; });
     Array.from(new Set((A.dropPublic || []).concat(removedSeasons))).forEach(function (id) { W.push({ 'delete': NAME + 'public/' + id }); });
@@ -548,9 +948,17 @@
     Object.keys(A.docs).forEach(function (p) { if (!latest[p] && !mine[p] && A.meta[p]) { delete A.docs[p]; delete A.meta[p]; } });
     A.rev = revOf(rev);
   }
+  function reviewedConflict(message) {
+    var err = new Error(message);
+    err.conflict = true;
+    return err;
+  }
   async function publish(message) {
     requireEntryContract();
-    preparePublishPeople();
+    if (timingHistoryMessage() && message !== timingHistoryMessage())
+      throw new Error('The reviewed timing reasons must be retained exactly in publication History.');
+    if (pendingTiming()) throw new Error('Review or discard the pending timing correction before publishing.');
+    if (!withoutAutomaticPeople(changes())) preparePublishPeople();
     prepareRallyNotice();
     var list = changes(); if (!list.length) throw new Error('There are no changes to publish.');
     function checkPublish() {
@@ -567,8 +975,16 @@
       try { res = await fs('POST', ':commit', { writes: b.writes }, { commit: true }); break; }
       catch (e) {
         if (!e.conflict || e.clash || attempt > 0) throw e;
+        if (A.v2PhotoGuard)
+          throw reviewedConflict('The database changed after this photo was reviewed. Reload and review it again; nothing was published.');
+        if (finalityOnlyChanges(list))
+          throw reviewedConflict('The database changed after finality was reviewed. Reload and review the classification again; nothing was published.');
+        if (A.v2SiteGuard || siteOnlyChanges(list))
+          throw reviewedConflict('The database changed after the site settings were reviewed. Reload and review them again; nothing was published.');
+        if ((A.v2ProfileGuard || A.undoMsg) && list.some(function (item) { return item.path === PEOPLE; }))
+          throw reviewedConflict('The database changed after this competitor was reviewed. Reload and review the profile again; nothing was published.');
         await rebase(list);
-        preparePublishPeople();
+        if (!withoutAutomaticPeople(changes())) preparePublishPeople();
         prepareRallyNotice();
         list = changes();
       }
@@ -577,12 +993,45 @@
     Object.keys(b.track).forEach(function (i) { var p = b.track[i]; if (A.docs[p] && A.docs[p].deleted) delete A.meta[p]; else if (wr[i] && wr[i].updateTime) A.meta[p] = wr[i].updateTime; });
     A.rev = { n: (A.rev ? A.rev.n : 0) + 1, updateTime: wr[b.revAt] && wr[b.revAt].updateTime };
     markSaved(); A.history = null; A.empty = false;
-    return { files: list.length };
+    return { files: list.length, privateOnly: privateOnlyChanges(list),
+      privatePreparationOnly: list.length === 1 && list[0].path === PREPARATION };
+  }
+  function privateOnlyChanges(list) {
+    return list.length > 0 && list.every(function (item) {
+      return !item.binary && (item.path === PREPARATION || item.path === MEMBERSHIP_NUMBERS);
+    });
+  }
+  function siteOnlyChanges(list) {
+    return list.length === 1 && list[0].path === SITE && list[0].kind === 'update';
+  }
+  function finalityOnlyChanges(list) {
+    return list.length > 0 && list.every(function (item) {
+      if (item.binary || item.kind !== 'update') return false;
+      var before = JSON.parse(item.before), after = JSON.parse(item.text);
+      if (/^data\/seasons\/\d+\/rounds\/.+\.json$/.test(item.path)) {
+        delete before.currentFinalityReview; delete after.currentFinalityReview;
+      } else if (/^data\/seasons\/\d+\/season\.json$/.test(item.path)) {
+        var oldResults = before.rallyesport && before.rallyesport.results;
+        var newResults = after.rallyesport && after.rallyesport.results;
+        if (!Array.isArray(oldResults) || !Array.isArray(newResults) ||
+            oldResults.concat(newResults).some(function (result) { return !result || typeof result !== 'object' || Array.isArray(result); })) return false;
+        oldResults.forEach(function (result) { delete result.currentFinalityReview; });
+        newResults.forEach(function (result) { delete result.currentFinalityReview; });
+      } else return false;
+      return norm(before) === norm(after);
+    });
+  }
+  function withoutAutomaticPeople(list) {
+    return privateOnlyChanges(list) || finalityOnlyChanges(list) || siteOnlyChanges(list) ||
+      A.v2PhotoGuard && list.length > 0 && list.every(function (item) { return item.binary || item.path === PEOPLE; }) ||
+      (A.v2ProfileGuard || A.undoMsg) && list.length === 1 &&
+      !list[0].binary && list[0].path === PEOPLE;
   }
   function markSaved() {
     Object.keys(A.docs).forEach(function (p) { var d = A.docs[p]; if (d.deleted) delete A.docs[p]; else d.orig = norm(d.obj); });
     Object.keys(A.bins).forEach(function (p) { var id = photoIdOf(p), b = A.bins[p]; if (id) A.photoCache[id] = b.deleted ? null : b.b64; });
     A.bins = {}; A.dropPublic = [];
+    A.timingReasons = []; A.timingReasonDrafts = {}; A.v2Revision = null; A.v2Resume = null; A.v2ProfileGuard = false; A.v2PhotoGuard = false; A.v2SiteGuard = false;
   }
   function stageRemove(path) { if (photoIdOf(path)) A.bins[path] = { deleted: true }; else dropDoc(path); }
   async function loadHistory() {
@@ -596,6 +1045,10 @@
     return order.map(function (g) { return groups[g]; });
   }
   function stageUndo(g) {
+    if (A.timingReasons.length) throw new Error('Publish or discard the reviewed timing batch before staging an undo.');
+    var preparationItem = g.items.filter(function (item) { return item.path === PREPARATION; })[0];
+    if (preparationItem && norm(getDoc(PREPARATION)) !== norm(preparationItem.after == null ? null : JSON.parse(preparationItem.after)))
+      throw new Error('Private preparation has changed since this History entry. Review the current draft before undoing it.');
     var rsLoss = [], nationalLoss = [], membershipUndo = null;
     if (MI) {
       var membershipItem = g.items.filter(function (item) { return item.path === MEMBERSHIP_NUMBERS; })[0];
@@ -714,7 +1167,7 @@
     if (!el) return; var fn = acts[el.getAttribute('data-act')]; if (!fn) return;
     ev.preventDefault(); runAct(fn, el);
   });
-  window.addEventListener('beforeunload', function (ev) { if (A.mode && (changes().length || A.ai && A.ai.text)) { ev.preventDefault(); ev.returnValue = ''; } });
+  window.addEventListener('beforeunload', function (ev) { if (A.mode && (changes().length || pendingTiming() || A.ai && A.ai.text)) { ev.preventDefault(); ev.returnValue = ''; } });
   window.addEventListener('hashchange', function () {
     render();
     if (['rallyesport', 'logic'].indexOf(route().view) >= 0) {
@@ -837,9 +1290,10 @@
   }
   function go(h) { if (location.hash === h) render(); else location.hash = h; }
   function updateBadge() {
-    var n = changes().length, el = document.getElementById('chg');
-    if (el) { el.textContent = n ? n + ' unpublished change' + (n === 1 ? '' : 's') : 'All changes published'; el.className = 'chg' + (n ? ' on' : ''); }
-    var pb = document.getElementById('pubBtn'); if (pb) pb.classList.toggle('primary', n > 0);
+    var n = changes().length, pending = pendingTiming(), el = document.getElementById('chg');
+    if (el) { el.textContent = pending ? 'Timing correction awaiting review' :
+      n ? n + ' unpublished change' + (n === 1 ? '' : 's') : 'All changes published'; el.className = 'chg' + (n || pending ? ' on' : ''); }
+    var pb = document.getElementById('pubBtn'); if (pb) pb.classList.toggle('primary', n > 0 || pending > 0);
   }
 
   /* ------------------------------------------------------------------ shell */
@@ -885,6 +1339,7 @@
       (ys.length ? '<label class="season-sel"><span class="sr-only">Season</span>' + select(function (v) { A.year = +v; A.imp = null; A.open = {}; render(); }, A.year, ys.map(function (y) { return [y, y + ' season']; }), 'id="yearSel"') + '</label>' : '') +
       '<span id="chg" class="chg"></span>' +
       '<a class="btn" id="pubBtn" href="#/publish">Review &amp; publish</a>' + who +
+      (A.mode === 'live' ? btn(openV2, 'Open v2', 'tiny', 'id="openV2Btn"') : '') +
       (A.mode === 'live' ? btn(startDemo, 'Practise in simulation', 'tiny', 'id="demoBtn"') : '') +
       '<button type="button" class="btn tiny ghost" id="signOutBtn" data-act="' + ACT(signOut) + '">Sign out</button>' +
       '</div></header><div class="adm-wrap"><nav class="adm-nav" aria-label="Admin sections">' +
@@ -901,14 +1356,14 @@
     window.scrollTo(0, route().view === r.view ? keepY : 0);
   }
   async function signOut() {
-    if (A.mode && changes().length && !window.confirm('You have unpublished changes. Leave and lose them?')) return;
+    if (A.mode && (changes().length || pendingTiming()) && !window.confirm('You have unpublished changes. Leave and lose them?')) return;
     clearSession(); signInState.denied = ''; signInState.err = ''; location.hash = '#/'; render();
     try { await (await auth()).signOut(); }
     catch (e) { signInState.err = 'Sign-out failed: ' + authError(e); render(); }
   }
   async function startDemo() {
     if (busyCount) throw new Error('Wait for the current operation to finish before starting the simulation.');
-    if (changes().length && !window.confirm('Discard unpublished live changes and start the simulation?')) return;
+    if ((changes().length || pendingTiming()) && !window.confirm('Discard unpublished live changes and start the simulation?')) return;
     var user = A.user; clearSession(); A.user = user; var version = sessionVersion;
     render();
     try { await demoLoad(version, user); go('#/'); }
@@ -916,7 +1371,7 @@
   }
   async function leaveDemo() {
     if (busyCount) throw new Error('Wait for the current operation to finish before leaving the simulation.');
-    if (changes().length && !window.confirm('Discard simulation changes and return to the live admin?')) return;
+    if ((changes().length || pendingTiming()) && !window.confirm('Discard simulation changes and return to the live admin?')) return;
     clearSession(); render(); await enter();
   }
   function pageHead(eyebrow, title, intro, side) {
@@ -949,12 +1404,12 @@
       var item = catalogue.topics.filter(function (value) { return value.id === id; })[0];
       return '<a href="' + logicHash(id) + '">' + esc(label || item.title) + ' <span aria-hidden="true">&rarr;</span></a>';
     }
-    var html = pageHead('Admin reference · read only', 'Logic explorer', 'Follow the inputs, decisions and visible outcomes. This explains the website; it does not change rules, score a person or certify an official result.');
+    var html = pageHead('Admin reference · read only', 'Logic explorer', 'Follow the archived inputs, decisions and visible outcomes. This reference does not change rules, score a person or certify an official result.');
     html += '<div class="logic-explorer"><nav class="logic-groups" aria-label="Logic competition">' +
       catalogue.groups.map(function (item) { return '<a href="#/logic/' + item.id + '"' + (item.id === group.id ? ' aria-current="page"' : '') + '><b>' +
         esc(item.label) + '</b><span>' + esc(item.description) + '</span></a>'; }).join('') + '</nav>' +
-      '<p class="logic-boundary"><b>Scope:</b> NR uses each season\'s configured values; the only supported RS profile is 2026. This catalogue does not change with the admin season selector (currently ' + A.year +
-      '); another RS year needs separately implemented and reviewed rules. No live competitor data is used here. Static source/content is public; private access is unchanged.</p>' +
+      '<p class="logic-boundary"><b>Scope:</b> This catalogue describes archived NR, RS and shared workflows; it does not explain the v2 simple points profile or determine which policy applies to the selected season (currently ' + A.year +
+      '). Review the season settings and v2 points profile separately. No live competitor data is used here. Static source/content is public; private access is unchanged.</p>' +
       '<div class="logic-layout"><aside class="logic-index"><label for="logicSearch"><b>Find a decision</b></label><input id="logicSearch" type="search" value="' +
       esc(A.logicQuery || '') + '" placeholder="Try co-driver, provisional, RS0..." aria-describedby="logicSearchStatus">' +
       '<p id="logicSearchStatus" class="small" role="status"></p><nav aria-label="Logic topics">' +
@@ -1083,19 +1538,14 @@
   }
   function newSeasonCard() {
     var ys = years(), next = (ys[0] || new Date().getFullYear()) + 1, st = A.newSeason || (A.newSeason = { year: next, from: ys[0], current: false });
-    return '<div class="card"><p style="margin-top:0">Creates an empty calendar for a new year and copies the classes, points scales and minimum starts from an earlier season. NR results, events and documents start empty. RS events, classifications and rules are not copied. Earlier seasons stay on the site; visitors switch with the season picker.</p><p><strong>Copied settings are placeholders, not approved new-year rules.</strong> Verify classes, points, minimum starts and supported scoring policies against the new official SSRs before publishing. Do not invent missing calendar details or entry lists. The bundled Getting started guide has its own reference edition and needs a separate annual review.</p><div class="form-grid">' +
+    return '<div class="card"><p style="margin-top:0">Creates an empty calendar for a new year and copies the classes, points scales and minimum starts from an earlier season. NR results, events and documents start empty. RS events, classifications and rules are not copied. Earlier seasons stay on the site; visitors switch with the season picker.</p><p><strong>Copied settings are placeholders, not approved new-year rules.</strong> NR results can be published while points and standings remain unavailable until scoring is configured or supported rules are reviewed in Season settings. Unknown or different rules require implementation, not just confirmation. Do not invent missing calendar details or entry lists. The bundled Getting started guide has its own reference edition and needs a separate annual review.</p><div class="form-grid">' +
       fld('Year', input(function (v) { st.year = numOrNull(v); }, st.year, 'inputmode="numeric" id="nsYear"')) +
       fld('Copy settings from', select(function (v) { st.from = +v; }, st.from, ys.map(function (y) { return [y, y]; }))) +
       '<div class="fld">' + check(function (v) { st.current = v; }, st.current, 'Make it the season the public site opens on') + '</div></div>' +
       '<div class="actions">' + btn(function () {
-        var y = st.year; if (!y || y < 1990 || y > 2100) throw new Error('Enter a four-digit year.');
-        if (years().indexOf(y) >= 0) throw new Error('There is already a ' + y + ' season.');
-        var src = season(st.from) || {};
-        var fresh = { year: y, championship: src.championship || '', shortName: src.shortName || '', status: 'planned', pointsScale: clone(src.pointsScale || { overall: [], cls: [] }), minStarts: src.minStarts || 0,
-          classes: clone(src.classes || []), classMap: { drivers: {}, codrivers: {} }, msa: { label: (src.msa && src.msa.label) || 'MSA standings', url: '', generated: '', confirmedRounds: [] }, documents: [], events: [], rounds: [], notes: [] };
-        putDoc(seasonPath(y), fresh);
-        site().seasons.push({ year: y, label: String(y) }); site().seasons.sort(function (a, b) { return a.year - b.year; });
-        if (st.current) site().currentSeason = y;
+        var y = st.year, fresh = AI.createEmptySeason(workingDocs(), y, st.from, st.current);
+        putDoc(seasonPath(y), fresh.season);
+        putDoc(SITE, fresh.site);
         A.year = y; A.newSeason = null; toast(y + ' season created. Add its events and rounds next, then publish.', 'good'); go('#/events');
       }, 'Create season', 'primary', 'id="nsBtn"') + '</div></div>';
   }
@@ -1296,9 +1746,101 @@
       e.stagePos = (e.stagePos || []).slice(0, n); while (e.stagePos.length < n) e.stagePos.push(null);
     });
   }
+  function preparationComparison(mode) {
+    var prep = getDoc(PREPARATION), id = A.preparationHandoff;
+    var plan = prep && prep.programmes.filter(function (item) { return item.id === id; })[0];
+    var target = plan && preparationSeason(prep, plan.seasonId);
+    if (!target || A.year !== target.year || target.mode !== mode) return '';
+    var crews = prep.entries.filter(function (entry) { return entry.programmeId === plan.id; });
+    var stages = plan.runs.filter(function (run) { return !run.retired && run.included; });
+    return '<details class="card" open><summary><h3>Private preparation to compare: ' + esc(plan.name) + '</h3></summary>' +
+      '<p class="small">Choose the correct existing event or round and compare its actual results with this private plan. ' +
+      'You can explicitly copy these crews and stages into a private results worksheet. Nothing here establishes a start, status or result.</p>' +
+      '<p><b>Planned stages:</b> ' + esc(stages.map(function (run) { return run.label; }).join(', ') || 'None') + '</p>' +
+      '<div class="table-wrap"><table class="data mini"><thead><tr><th>Car</th><th>Driver</th><th>Co-driver</th><th>Class</th><th>Vehicle</th></tr></thead><tbody>' +
+      crews.map(function (entry) { return '<tr><td>' + esc(entry.car) + '</td><td>' + esc(entry.driverLabel) +
+        '</td><td>' + esc(entry.codriverLabel) + '</td><td>' + esc(entry.className) + '</td><td>' + esc(entry.vehicleLabel) + '</td></tr>'; }).join('') +
+      '</tbody></table></div>' + btn(function () { A.preparationHandoff = null; render(); }, 'Close preparation comparison', 'tiny ghost') + '</details>';
+  }
+  function preparationWorksheetEditor(mode, targetId, occupied) {
+    var prep = getDoc(PREPARATION);
+    if (!prep) return '';
+    var sheet = (prep.worksheets || []).filter(function (item) {
+      return item.year === A.year && item.mode === mode && item.targetId === targetId;
+    })[0];
+    var plan = prep.programmes.filter(function (item) { return item.id === A.preparationHandoff; })[0];
+    var scope = plan && preparationSeason(prep, plan.seasonId);
+    if (!sheet) {
+      if (occupied || !scope || scope.year !== A.year || scope.mode !== mode) return '';
+      return '<div class="card"><h3>Prepare results from ' + esc(plan.name) + '</h3><p class="small">Copies planned stages and crews into a private worksheet. No times, positions or participation statuses are inferred. Save the private draft through Review &amp; publish.</p>' +
+        btn(function () {
+          var data = season().rallyesport || { results: [] };
+          var resultId = mode === 'rs' ? uniqueId(targetId + '-classification', Object.fromEntries((data.results || []).map(function (item) { return [item.id, true]; }))) : targetId;
+          var next = AI.preparationWorksheet(workingDocs(), plan.id, A.year, mode, targetId, resultId);
+          if (!window.confirm('Copy the planned stages and crews into a private worksheet for this selected ' +
+            (mode === 'nr' ? 'round' : 'event') + '? No results or starts will be created.')) return;
+          prep.worksheets = prep.worksheets || []; prep.worksheets.push(next);
+          toast('Private worksheet staged. Use Review & publish to save it without changing the public site.', 'good'); render();
+        }, 'Create private results worksheet', 'tiny', 'id="createPreparationWorksheet"') + '</div>';
+    }
+    if (occupied) return '<div class="card"><h3>Private results worksheet retained</h3><p class="small">This target now has a classification. The private worksheet is preserved and cannot overwrite it.</p></div>';
+    function field(label, key, value, attrs) {
+      return fld(label, input(function (v) { sheet[key] = v; }, value, attrs || ''));
+    }
+    var html = '<div class="card" id="preparationWorksheet"><h3>Private results worksheet</h3>' +
+      '<p class="small">This worksheet is private and is not a classification. Enter the actual status, times and positions; save unfinished work through Review &amp; publish. Source links and documents are optional.</p>' +
+      '<div class="form-grid">' + field('Worksheet classification title', 'title', sheet.title) +
+      field('Worksheet classification status', 'status', sheet.status) +
+      field('Worksheet source title (optional)', 'sourceFile', sheet.sourceFile) +
+      field('Worksheet source URL (optional)', 'sourceUrl', sheet.sourceUrl, 'type="url"') +
+      (mode === 'rs' ? field('Worksheet source description (optional)', 'sourceDescription', sheet.sourceDescription) : '') +
+      '</div><p><b>Stages:</b> ' + esc(sheet.stages.map(function (stage) { return stage.label; }).join(', ')) + '</p>';
+    html += sheet.entries.map(function (row, index) {
+      var n = index + 1;
+      function rowField(label, key, attrs) {
+        return fld(label + ' ' + n, input(function (v) { row[key] = v; }, row[key], attrs || ''));
+      }
+      return '<div class="bordered"><h4>Worksheet row ' + n + '</h4><div class="form-grid tight">' +
+        rowField('Car', 'car') + rowField('Driver', 'driver') + rowField('Co-driver', 'codriver') +
+        rowField('Class', 'class') + rowField('Vehicle', 'vehicle') +
+        fld('Status ' + n, select(function (v) { row.status = v; }, row.status,
+          [['unreviewed', 'Not reviewed'], ['classified', 'Classified'], ['DNF', 'DNF'], ['DNS', 'DNS']])) +
+        rowField('Overall position', 'pos', 'inputmode="numeric"') +
+        (mode === 'rs' ? rowField('Class position', 'classPos', 'inputmode="numeric"') : '') +
+        sheet.stages.map(function (stage, stageIndex) {
+          return fld(esc(stage.label) + ' time ' + n, input(function (v) { row.times[stageIndex] = v; }, row.times[stageIndex])) +
+            fld(esc(stage.label) + ' position ' + n, input(function (v) { row.stagePos[stageIndex] = v; }, row.stagePos[stageIndex], 'inputmode="numeric"'));
+        }).join('') + rowField('Penalty', 'penalty') + rowField('Total', 'total') +
+        '</div><div class="actions">' + btn(function () {
+          if (!window.confirm('Remove this private worksheet row?')) return;
+          sheet.entries.splice(index, 1); render();
+        }, 'Remove worksheet row ' + n, 'tiny ghost') + '</div></div>';
+    }).join('');
+    html += '<div class="actions">' + btn(function () {
+      sheet.entries.push({ car: '', driver: '', codriver: '', class: '', vehicle: '', status: 'unreviewed',
+        pos: '', classPos: '', times: sheet.stages.map(function () { return ''; }),
+        stagePos: sheet.stages.map(function () { return ''; }), penalty: '', total: '' });
+      render();
+    }, 'Add worksheet row', 'tiny', 'id="addWorksheetRow"') +
+    btn(function () {
+      var result = AI.acceptPreparationWorksheet(workingDocs(), A.year, mode, targetId);
+      if (!window.confirm('I reviewed the complete classification, including each crew, status, stage time, total and position. Stage it for the normal Review & publish workflow? The private worksheet will be retained.')) return;
+      if (mode === 'nr') {
+        putDoc(roundPath(A.year, targetId), result);
+        calRound(targetId).results = true;
+      } else {
+        var s = season(), data = rallyeSportData(s);
+        s.rallyesport = data; data.results.push(result);
+      }
+      toast('Classification staged; review it and its points before publishing. The private worksheet is retained.', 'good');
+      render();
+    }, 'Review and stage classification', 'primary', 'id="stagePreparationWorksheet"') + '</div></div>';
+    return html;
+  }
   function viewResults(id) {
     var s = season(), cal = (s && s.rounds) || [];
     var html = pageHead(A.year + ' · results', 'Results', 'Enter each round from its official classification PDF. Copy the text out of the PDF and paste it in, or type and correct it in the table. Never use live timing.');
+    html += preparationComparison('nr');
     if (!cal.length) return html + '<div class="card empty"><h2>No rounds on the ' + A.year + ' calendar yet</h2><p><a class="btn primary" href="#/events">Add events &amp; rounds</a></p></div>';
     if (!id || !calRound(id)) id = (cal.filter(function (r) { return !r.results; })[0] || cal[cal.length - 1]).id;
     var meta = calRound(id), ev = eventById(meta.eventId) || { name: meta.eventId };
@@ -1308,6 +1850,7 @@
     }).join('') + '</div>';
     var raw = rawRound(id);
     html += '<div class="round-title"><h2>Round ' + roundNo(id) + ' · ' + esc(ev.name) + '</h2><span class="muted">' + esc(meta.day) + (meta.date ? ' · ' + esc(meta.date) : '') + ' · file ' + esc(id) + '.json</span></div>';
+    html += preparationWorksheetEditor('nr', id, !!raw || !!meta.results);
     html += importPanel(id, !raw);
     if (!raw) {
       html += '<div class="card empty"><h3>No results for this round yet</h3><p>Paste the text from the official PDF above, or start with an empty table and type the results in.</p>' +
@@ -1315,6 +1858,88 @@
       return html;
     }
     ensureArrays(raw);
+    var linked = ((s.rallyesport && s.rallyesport.results) || []).filter(function (result) {
+      return result.nrRoundId === id && result.timingCalculation && result.timingCalculation.linked;
+    });
+    var protectedTiming = linked.length > 0 || !!raw.timingSource;
+    var timingKey = A.year + ':' + id;
+    function beginTiming() {
+      if (protectedTiming && !A.nrTimingDrafts[timingKey]) A.nrTimingDrafts[timingKey] = { base: clone(raw) };
+    }
+    function applyStages() {
+      var value = A.nrStageInputs[timingKey];
+      if (value === undefined) return;
+      var next = words(value.toUpperCase()), old = raw.stages.slice(), previous = -1;
+      if (!next.length || next.some(function (stage) {
+        var index = old.indexOf(stage), invalid = index < 0 || index <= previous;
+        previous = index; return invalid;
+      })) throw new Error('For a linked result, keep at least one existing stage in its original order. Adding or renaming stages needs a separate review.');
+      var removed = old.filter(function (stage) { return next.indexOf(stage) < 0; });
+      if (removed.length && !window.confirm('Remove these cancelled stages from the NR and linked RS calculations: ' + removed.join(', ') +
+        '? Their original observations will be retained when you review the correction.')) return;
+      if (removed.length) {
+        beginTiming();
+        raw.entries.forEach(function (entry) {
+          var times = entry.times.slice(), positions = entry.stagePos.slice();
+          entry.times = next.map(function (stage) { return times[old.indexOf(stage)]; });
+          entry.stagePos = next.map(function (stage) { return positions[old.indexOf(stage)]; });
+        });
+        raw.stages = next;
+      }
+      delete A.nrStageInputs[timingKey]; render();
+    }
+    function reviewTiming() {
+      if (A.nrStageInputs[timingKey] !== undefined) throw new Error('Apply or discard the pending stage list first.');
+      var draft = A.nrTimingDrafts[timingKey];
+      if (!draft) throw new Error('Change an NR stage time, penalty, status or stage selection first.');
+      var reason = A.timingReasonDrafts[timingKey];
+      if (!reason || !reason.trim()) throw new Error('Record a reason for the NR timing correction first.');
+      if (linked.some(function (result) { return !!A.rsTimingDrafts[A.year + ':' + result.id]; }))
+        throw new Error('Review or discard the linked RS penalty draft before reviewing the NR correction.');
+      var nrPreview = E.correctNrTiming(draft.base, raw);
+      if (nrPreview.issues.length) throw new Error(nrPreview.issues.map(function (issue) { return issue.msg; }).join('\n'));
+      var rsPreviews = linked.map(function (result) {
+        var cancelled = result.timingCalculation.linked.stages.filter(function (stage) {
+          return nrPreview.result.stages.indexOf(stage.nrStage) < 0;
+        }).map(function (stage) { return stage.nrStage; });
+        var preview = E.syncLinkedRallyeSportTiming(result, nrPreview.result, peopleDoc(), { cancelledNrStages: cancelled });
+        if (preview.issues.length) throw new Error(preview.issues.map(function (issue) { return issue.msg; }).join('\n'));
+        return { before: result, after: preview.result };
+      });
+      function affected(before, after, label) {
+        return after.entries.filter(function (entry) {
+          var prior = before.entries.filter(function (row) { return String(row.car) === String(entry.car); })[0];
+          return prior && (entry.total !== prior.total || entry.pos !== prior.pos || entry.classPos !== prior.classPos);
+        }).map(function (entry) {
+          var prior = before.entries.filter(function (row) { return String(row.car) === String(entry.car); })[0];
+          return label + ' car ' + entry.car + ': ' + (prior.total || '—') + ' → ' + (entry.total || '—') +
+            ', position ' + (prior.pos || '—') + ' → ' + (entry.pos || '—');
+        });
+      }
+      var summary = affected(draft.base, nrPreview.result, 'NR');
+      rsPreviews.forEach(function (preview) { summary = summary.concat(affected(preview.before, preview.after, 'RS')); });
+      var removed = draft.base.stages.filter(function (stage) { return nrPreview.result.stages.indexOf(stage) < 0; });
+      if (!window.confirm('Review the NR correction and linked RS impact:\n\n' +
+        (removed.length ? 'Cancelled stages: ' + removed.join(', ') + '\n\n' : '') +
+        (summary.slice(0, 12).join('\n') || 'No overall totals or positions changed.') +
+        (summary.length > 12 ? '\n...and ' + (summary.length - 12) + ' more affected rows.' : '') +
+        '\n\nOriginal observations are retained. Changed classifications become provisional, previous finality reviews are cleared and the NR MSA comparison is unconfirmed. Review points before publishing.\n\nApply to the working copy?')) return;
+      recordTimingReason(reason);
+      putDoc(roundPath(A.year, id), nrPreview.result);
+      rsPreviews.forEach(function (preview) {
+        var index = s.rallyesport.results.indexOf(preview.before);
+        s.rallyesport.results[index] = preview.after;
+        if (JSON.stringify(preview.before) !== JSON.stringify(preview.after)) {
+          delete A.finalityDrafts[A.year + ':rs:' + preview.before.id];
+          delete A.rsClassOrderDrafts[A.year + ':' + preview.before.id];
+        }
+      });
+      if (s.msa) s.msa.confirmedRounds = (s.msa.confirmedRounds || []).filter(function (roundId) { return roundId !== id; });
+      delete A.nrTimingDrafts[timingKey]; delete A.finalityDrafts[A.year + ':nr:' + id];
+      delete A.timingReasonDrafts[timingKey];
+      toast('NR and linked RS corrections applied to the working copy. Review points and finality before publishing.', 'good');
+      render();
+    }
     html += peopleList();
     var msa = s.msa || (s.msa = { label: '', url: '', generated: '', confirmedRounds: [] });
     if (!msa.confirmedRounds) msa.confirmedRounds = [];
@@ -1322,7 +1947,16 @@
     html += '<div class="card"><h3>Sheet details</h3><div class="form-grid">' +
       fld('Title on the sheet', input(function (v) { raw.title = v; }, raw.title), '', 'span2') +
       fld('Sheet status', input(function (v) { raw.status = v; }, raw.status, 'list="dl-status"'), 'As printed, e.g. “Final Official Classification”. A status containing “Provisional” is flagged on the site.') +
-      fld('Stages', input(function (v) { raw.stages = words(v.toUpperCase()); ensureArrays(raw); }, (raw.stages || []).join(', '), 'data-rerender spellcheck="false" id="fStages"'), 'Stage names in order, separated by commas (e.g. SS1, SS3, SS4 if SS2 was cancelled).') +
+      fld('Stages', input(function (v) {
+        if (protectedTiming) {
+          if (v === raw.stages.join(', ')) delete A.nrStageInputs[timingKey]; else A.nrStageInputs[timingKey] = v;
+        } else { raw.stages = words(v.toUpperCase()); ensureArrays(raw); }
+      }, A.nrStageInputs[timingKey] !== undefined ? A.nrStageInputs[timingKey] : (raw.stages || []).join(', '),
+        (protectedTiming ? '' : 'data-rerender ') + 'spellcheck="false" id="fStages"'), 'Stage names in order, separated by commas (e.g. SS1, SS3, SS4 if SS2 was cancelled).') +
+      (protectedTiming ? '<div class="fld"><span class="fl">Reviewed timing stages</span><div class="actions">' +
+        btn(applyStages, 'Apply stage list', 'tiny', 'id="nrApplyStages"') +
+        btn(function () { delete A.nrStageInputs[timingKey]; render(); }, 'Discard stage-list input', 'tiny ghost') +
+        '</div><small>Removing a stage retains the other stages by name; review the NR and linked RS impact below.</small></div>' : '') +
       fld('Results page', input(function (v) { src.url = v; }, src.url, 'type="url" placeholder="https://"'), 'Where the PDF was published (e.g. the event\'s results page).') +
       fld('PDF file name', input(function (v) { src.file = v; }, src.file), 'The name of the official PDF, for the record. Keep the PDF itself in the private project archive.') +
       fld('Notes shown with this round', area(function (v) { raw.notes = lines(v); }, (raw.notes || []).join('\n'), 'rows="3"'), 'One per line — for example remarks printed on the sheet.', 'span2') +
@@ -1330,11 +1964,21 @@
       '</div><datalist id="dl-status"><option value="Final Official Classification"><option value="Provisional Official Classification"></datalist></div>';
     html += currentFinalityControl(raw, 'nr');
     html += '<div class="card" id="valCard"><h3>Checks</h3><div id="val"></div></div>';
-    html += resultsGrid(raw);
+    if (protectedTiming) html += '<div class="card"><h3>Reviewed timing corrections</h3><p class="small">Change NR stage times, penalties or status above, or remove cancelled stages. Review recalculated NR and linked RS results together before publishing. RS penalties, classes and statuses remain independent.</p>' +
+      fld('Reason for NR timing correction', input(function (value) { A.timingReasonDrafts[timingKey] = value; },
+        A.timingReasonDrafts[timingKey] || '', 'maxlength="150" id="nrTimingReason"')) + '<div class="actions">' +
+      btn(reviewTiming, 'Review NR and linked RS corrections', 'primary', 'id="nrTimingReview"') +
+      btn(function () {
+        if (!A.nrTimingDrafts[timingKey] && A.nrStageInputs[timingKey] === undefined) return;
+        if (!window.confirm('Discard all changes made to this NR classification since the timing correction began? Other working documents are unchanged.')) return;
+        if (A.nrTimingDrafts[timingKey]) putDoc(roundPath(A.year, id), A.nrTimingDrafts[timingKey].base);
+        delete A.nrTimingDrafts[timingKey]; delete A.nrStageInputs[timingKey]; render();
+      }, 'Discard NR timing draft', 'ghost') + '</div></div>';
+    html += resultsGrid(raw, protectedTiming, beginTiming);
     html += extraStartsCard(raw);
     html += '<div class="card"><div class="card-head"><h3>Points preview</h3><span class="small muted">Computed exactly as the public site will, including unpublished changes</span></div><div id="pts"></div></div>';
     html += '<div class="card danger"><h3>Remove this round\'s results</h3><p class="small">Takes the round off the standings and graphs when you publish. The calendar entry stays.</p>' +
-      btn(function () { if (!window.confirm('Remove the ' + id + ' results? (Nothing changes on the site until you publish.)')) return; dropDoc(roundPath(A.year, id)); meta.results = false; var i = msa.confirmedRounds.indexOf(id); if (i >= 0) msa.confirmedRounds.splice(i, 1); render(); }, 'Remove results', 'bad') + '</div>';
+      btn(function () { if (A.nrTimingDrafts[timingKey] || A.nrStageInputs[timingKey] !== undefined) throw new Error('Review or discard the timing draft first.'); if (!window.confirm('Remove the ' + id + ' results? (Nothing changes on the site until you publish.)')) return; dropDoc(roundPath(A.year, id)); meta.results = false; var i = msa.confirmedRounds.indexOf(id); if (i >= 0) msa.confirmedRounds.splice(i, 1); render(); }, 'Remove results', 'bad') + '</div>';
     liveRefresh = function () { refreshResults(id); };
     return html;
   }
@@ -1342,7 +1986,7 @@
     var n = (raw.stages || []).length, cl = (raw.entries || []).filter(function (e) { return e.status === 'classified'; }).length;
     raw.entries.push({ status: 'classified', pos: cl + 1, car: '', driver: '', codriver: '', 'class': '', vehicle: '', stages: n, times: new Array(n).fill(null), stagePos: new Array(n).fill(null), pen: null, total: null });
   }
-  function resultsGrid(raw) {
+  function resultsGrid(raw, linked, beginTiming) {
     var S = raw.stages || [];
     var head = '<tr><th>#</th><th>Status</th><th class="num">Pos</th><th>Car</th><th>Driver</th><th>Co-driver</th><th>Class</th><th>Vehicle</th><th class="num" title="Stages completed">Stg</th>' +
       S.map(function (s) { return '<th class="num">' + esc(s) + '<br><small>time · pos</small></th>'; }).join('') + '<th>Penalty</th><th>Total</th><th></th></tr>';
@@ -1350,19 +1994,19 @@
       var more = A.open[i];
       var flags = (e.credit || e.scoredClass || (e.notes && e.notes.length) || e.skipSumCheck) ? ' has-more' : '';
       var row = '<tr data-row="' + i + '"><td class="num muted">' + (i + 1) + '</td>' +
-        '<td>' + select(function (v) { e.status = v; if (v !== 'classified') { e.pos = null; e.total = null; } render(); }, e.status || 'classified', STATUS) + '</td>' +
-        '<td>' + input(function (v) { e.pos = numOrNull(v); }, e.pos, 'class="w3" inputmode="numeric"' + (e.status !== 'classified' ? ' disabled' : '')) + '</td>' +
+        '<td>' + select(function (v) { if (linked) beginTiming(); e.status = v; if (v !== 'classified') { e.pos = null; e.total = null; } render(); }, e.status || 'classified', STATUS) + '</td>' +
+        '<td>' + input(function (v) { e.pos = numOrNull(v); }, e.pos, 'class="w3" inputmode="numeric"' + (e.status !== 'classified' ? ' disabled' : linked ? ' readonly' : '')) + '</td>' +
         '<td>' + input(function (v) { e.car = v.trim(); }, e.car, 'class="w4"') + '</td>' +
         '<td>' + input(function (v) { e.driver = v; }, e.driver, 'class="wn" list="dl-people"') + '</td>' +
         '<td>' + input(function (v) { e.codriver = v; }, e.codriver, 'class="wn" list="dl-people"') + '</td>' +
         '<td>' + select(function (v) { e['class'] = v; }, e['class'], classOpts('—')) + '</td>' +
         '<td>' + input(function (v) { e.vehicle = v; }, e.vehicle, 'class="wv"') + '</td>' +
-        '<td>' + input(function (v) { e.stages = numOrNull(v); }, e.stages, 'class="w3" inputmode="numeric"') + '</td>' +
+        '<td>' + input(function (v) { e.stages = numOrNull(v); }, e.stages, 'class="w3" inputmode="numeric"' + (linked ? ' readonly' : '')) + '</td>' +
         S.map(function (s, k) {
-          return '<td class="stc">' + input(function (v) { e.times[k] = strOrNull(v); }, e.times[k], 'class="wt" placeholder="m:ss.s" spellcheck="false"') + input(function (v) { e.stagePos[k] = numOrNull(v); }, e.stagePos[k], 'class="w2" inputmode="numeric" title="Stage position"') + '</td>';
+          return '<td class="stc">' + input(function (v) { if (linked) beginTiming(); e.times[k] = strOrNull(v); }, e.times[k], 'class="wt" placeholder="m:ss.s" spellcheck="false" aria-label="Car ' + esc(e.car) + ' ' + esc(s) + ' time"') + input(function (v) { e.stagePos[k] = numOrNull(v); }, e.stagePos[k], 'class="w2" inputmode="numeric" title="Stage position"') + '</td>';
         }).join('') +
-        '<td>' + input(function (v) { e.pen = strOrNull(v); }, e.pen, 'class="wt" placeholder="0:00"') + '</td>' +
-        '<td>' + input(function (v) { e.total = strOrNull(v); }, e.total, 'class="wh" placeholder="h:mm:ss.s"' + (e.status !== 'classified' ? ' disabled' : '')) + '</td>' +
+        '<td>' + input(function (v) { if (linked) beginTiming(); e.pen = strOrNull(v); }, e.pen, 'class="wt" placeholder="0:00"') + '</td>' +
+        '<td>' + input(function (v) { e.total = strOrNull(v); }, e.total, 'class="wh" placeholder="h:mm:ss.s"' + (e.status !== 'classified' ? ' disabled' : linked ? ' readonly' : '')) + '</td>' +
         '<td class="nowrap">' + btn(function () { A.open[i] = !A.open[i]; render(); }, more ? 'Less' : 'More', 'tiny' + flags, 'title="Points credit, scored class and notes"') + btn(function () { raw.entries.splice(i, 1); A.open = {}; render(); }, '✕', 'tiny ghost', 'title="Delete this row" aria-label="Delete row ' + (i + 1) + '"') + '</td></tr>';
       if (more) {
         var cr = e.credit || {};
@@ -1409,6 +2053,10 @@
       val.innerHTML = iss.length ? '<ul class="issues">' + iss.map(function (x) { return '<li class="' + x.level + '"><b>' + (x.level === 'error' ? 'Error' : x.level === 'warn' ? 'Check' : 'Note') + '</b> ' + esc(x.msg) + '</li>'; }).join('') + '</ul>' : '<p class="ok-line">Everything adds up: positions, totals and stage times are consistent.</p>';
     }
     if (pts) {
+      if (AI.nrRulesReviewRequired(season())) {
+        pts.innerHTML = '<p class="bad-line">NR points are unavailable until this season’s rules match a supported and reviewed profile.</p>';
+        return;
+      }
       var m; try { m = model(); } catch (e) { pts.innerHTML = '<p class="bad-line">Points can\'t be worked out yet: ' + esc(e.message) + '</p>'; return; }
       var r = m && m.rounds.filter(function (x) { return x.id === id; })[0];
       if (!r) { pts.innerHTML = '<p class="muted">No results.</p>'; return; }
@@ -1468,7 +2116,10 @@
     return html + '</details>';
   }
   function applyImport(id, res) {
+    if (pendingTiming()) throw new Error('Review or discard the pending timing correction before replacing results.');
     var meta = calRound(id), old = rawRound(id) || {}, ev = eventById(meta.eventId) || {};
+    if (old.timingSource || ((season().rallyesport || {}).results || []).some(function (result) { return result.nrRoundId === id; }))
+      throw new Error('This NR classification retains original timing or supplies an RS result. Use reviewed timing corrections; replacement imports are not supported for it.');
     var byCar = {}; (old.entries || []).forEach(function (e) { byCar[e.car] = e; });
     var entries = res.entries.map(function (e) {
       var n = cleanEntry(e), o = byCar[n.car];
@@ -1904,6 +2555,7 @@
       data.membershipReview : { sourceDate: '2026-11-09', reviewed: false, evidence: '', people: {} };
     var reviewPeople = review.people && typeof review.people === 'object' && !Array.isArray(review.people) ? review.people : {};
     var html = pageHead(A.year + ' · independent competition', 'RallyeSport', 'One task at a time. Edits stay in your working draft across these sections until Review & publish.');
+    html += preparationComparison('rs');
     html += rsNav([['#/rallyesport/events', 'Events & results', 'events'], ['#/rallyesport/setup', 'Season setup', 'setup'],
       ['#/rallyesport/eligibility', 'People & eligibility', 'eligibility'], ['#/rallyesport/checks', 'Scoring checks', 'checks']], section, 'RallyeSport workspace');
     html += '<div class="rs-context"><span><b>' + data.events.length + ' RS events</b> · Scoring: ' + esc(scoring.status) + '</span><a href="#/logic/rs/rs-scope">Explore RS processing logic</a></div>';
@@ -2096,6 +2748,103 @@
       var nrRaw = result && result.nrRoundId ? rawRound(result.nrRoundId, A.year) : null;
       var scoreRow = result && (scoring.results || []).filter(function (row) { return row.resultId === result.id; })[0];
       var reviewKey = A.year + ':' + (result && result.id), reviewDraft = A.rsClassOrderDrafts[reviewKey];
+      var isRawTiming = !!(result && result.timingCalculation), isLinkedTiming = !!(isRawTiming && result.timingCalculation.linked);
+      var manualEntry = !!(result && result.source && result.source.manualEntry === true);
+      var timingDraft = A.rsTimingDrafts[reviewKey], linkDraft = A.rsLinkDrafts[reviewKey];
+      function chooseNrMaster(roundId) {
+        if (!roundId) { delete A.rsLinkDrafts[reviewKey]; return; }
+        var master = rawRound(roundId, A.year), idx = E.peopleIndex(peopleDoc());
+        A.rsLinkDrafts[reviewKey] = {
+          roundId: roundId,
+          stages: (result.stages || []).map(function (stage) {
+            return master && (master.stages || []).indexOf(stage.label) >= 0 ? stage.label : '';
+          }),
+          entries: (result.entries || []).map(function (entry) {
+            var identity = entry.identityReview || entry.publicIdentity || {};
+            var matches = (master && master.entries || []).filter(function (row) {
+              var driver = idx.resolve(row.driver), codriver = idx.resolve(row.codriver);
+              return identity.driverId && driver.known && !driver.ambiguous && driver.id === identity.driverId &&
+                (!!entry.codriver === !!row.codriver) && (!entry.codriver ||
+                  identity.codriverId && codriver.known && !codriver.ambiguous && codriver.id === identity.codriverId);
+            });
+            return matches.length === 1 ? String(matches[0].car) : '';
+          })
+        };
+      }
+      function reviewNrLink() {
+        if (pendingTiming()) throw new Error('Review or discard pending timing corrections before linking.');
+        var draft = A.rsLinkDrafts[reviewKey], master = draft && rawRound(draft.roundId, A.year);
+        if (!draft || !master) throw new Error('Choose an NR round with an existing classification.');
+        var reason = A.timingReasonDrafts['link:' + reviewKey];
+        if (!reason || !reason.trim()) throw new Error('Record a reason for this NR to RS link first.');
+        var mapping = { confirmed: true, stages: result.stages.map(function (stage, i) {
+          return { rsStageId: stage.id, nrStage: draft.stages[i] };
+        }), entries: result.entries.map(function (entry, i) {
+          return { rsCar: entry.car, nrCar: draft.entries[i] };
+        }) };
+        var preview = E.linkRallyeSportTiming(result, master, mapping, peopleDoc());
+        if (preview.issues.length) throw new Error(preview.issues.map(function (issue) { return issue.msg; }).join('\n'));
+        var impact = preview.result.entries.filter(function (entry, i) {
+          return entry.total !== result.entries[i].total || entry.pos !== result.entries[i].pos || entry.classPos !== result.entries[i].classPos;
+        }).map(function (entry) {
+          var before = result.entries.filter(function (row) { return row.car === entry.car; })[0];
+          return 'Car ' + entry.car + ': ' + (before.total || '—') + ' → ' + (entry.total || '—') +
+            ', position ' + (before.pos || '—') + ' → ' + (entry.pos || '—');
+        });
+        if (!window.confirm('Confirm the displayed NR stage and crew mappings for this RS classification.\n\n' +
+          (impact.slice(0, 10).join('\n') || 'No totals or positions change with this link.') +
+          (impact.length > 10 ? '\n...and ' + (impact.length - 10) + ' more affected rows.' : '') +
+          '\n\nOriginal RS observations remain recorded. NR supplies stage times only; RS status, class, penalties and scoring remain independent. The linked classification becomes provisional and must be reviewed before publishing.\n\nApply the link?')) return;
+        recordTimingReason(reason);
+        data.results[data.results.indexOf(result)] = preview.result;
+        delete A.timingReasonDrafts['link:' + reviewKey];
+        delete A.rsLinkDrafts[reviewKey]; delete A.rsClassOrderDrafts[reviewKey];
+        delete A.finalityDrafts[A.year + ':rs:' + result.id];
+        toast('Reviewed NR timing link applied to the working copy.', 'good'); render();
+      }
+      function setTimingDraft(rowIndex, key, value) {
+        var entry = result.entries[rowIndex], draft = A.rsTimingDrafts[reviewKey];
+        if (!draft) draft = A.rsTimingDrafts[reviewKey] = { baseDigest: E.rallyeSportClassOrderDigest(result), rows: {} };
+        var row = draft.rows[rowIndex] || (draft.rows[rowIndex] = {});
+        var original = key === 'times' ? entry.times : entry.penalty;
+        if (JSON.stringify(value) === JSON.stringify(original)) delete row[key];
+        else row[key] = value;
+        if (!Object.keys(row).length) delete draft.rows[rowIndex];
+        if (!Object.keys(draft.rows).length) delete A.rsTimingDrafts[reviewKey];
+      }
+      function reviewTimingDraft() {
+        var draft = A.rsTimingDrafts[reviewKey];
+        if (!draft) throw new Error('Enter a changed stage time or penalty first.');
+        var reason = A.timingReasonDrafts[reviewKey];
+        if (!reason || !reason.trim()) throw new Error('Record a reason for this RS timing correction first.');
+        if (draft.baseDigest !== E.rallyeSportClassOrderDigest(result))
+          throw new Error('The classification changed while these corrections were being entered. Discard the timing draft and enter it again.');
+        var edits = Object.keys(draft.rows).map(function (index) {
+          return Object.assign({ car: result.entries[+index].car }, draft.rows[index]);
+        });
+        var preview = E.correctRallyeSportTiming(result, edits);
+        if (preview.issues.length) throw new Error(preview.issues.map(function (issue) { return issue.msg; }).join('\n'));
+        var affected = preview.result.entries.filter(function (entry, i) {
+          var before = result.entries[i];
+          return entry.total !== before.total || entry.pos !== before.pos || entry.classPos !== before.classPos;
+        });
+        var summary = affected.slice(0, 10).map(function (entry) {
+          var before = result.entries.filter(function (row) { return row.car === entry.car; })[0];
+          return 'Car ' + entry.car + ': ' + (before.total || '—') + ' → ' + (entry.total || '—') +
+            ', overall ' + (before.pos || '—') + ' → ' + (entry.pos || '—') +
+            ', class ' + (before.classPos || '—') + ' → ' + (entry.classPos || '—');
+        }).join('\n');
+        if (affected.length > 10) summary += '\n...and ' + (affected.length - 10) + ' more affected rows.';
+        if (!window.confirm('Review these calculated timing corrections:\n\n' + summary +
+          '\n\nOriginal observations are retained. The classification becomes provisional and previous finality reviews are cleared. Review the event points and confirm finality separately before publishing when required.\n\nApply to the working copy?')) return;
+        recordTimingReason(reason);
+        data.results[data.results.indexOf(result)] = preview.result;
+        delete A.timingReasonDrafts[reviewKey];
+        delete A.rsTimingDrafts[reviewKey]; delete A.rsClassOrderDrafts[reviewKey];
+        delete A.finalityDrafts[A.year + ':rs:' + result.id];
+        toast('Timing corrections applied to the working copy; review the calculated results before publishing.', 'good');
+        render();
+      }
       if (reviewDraft === undefined) reviewDraft = result && result.classOrderReview && result.classOrderReview.evidence || '';
       var classOrder = result && typeof E.rallyeSportClassOrder === 'function' ? E.rallyeSportClassOrder(result) : { status: 'unavailable', reason: 'Engine needs refresh.' };
       var sourceCategories = Object.create(null);
@@ -2104,7 +2853,9 @@
         if ((entryPolicy || entry.status === 'classified') && category && ['RS0', 'RS2', 'RS4', 'TEST'].indexOf(category) < 0) sourceCategories[category] = entry['class'];
       });
       var eventPath = '#/rallyesport/events/' + encodeURIComponent(event.id);
-      return '<article class="card rs-editor"><div class="section-head"><h3>' + esc(event.name || event.id) + '</h3>' + btn(function () {
+      return preparationWorksheetEditor('rs', event.id, !!result) +
+        '<article class="card rs-editor"><div class="section-head"><h3>' + esc(event.name || event.id) + '</h3>' + btn(function () {
+        if (pendingTiming()) throw new Error('Review or discard the pending timing correction before removing an event.');
         if (!window.confirm('Remove this RS event, received entries and its independent classification?')) return;
         s.rallyesport = data;
         data.events.splice(eventIndex, 1);
@@ -2136,7 +2887,12 @@
         '</section>' + rsPane('entries', pane, 'RS entries received') + rsEntryListEditor(data, event) +
         '</section>' + (result ? rsPane('source', pane, 'Classification source and finality') + '<h4>Official RS classification</h4><div class="form-grid">' +
           fld('Classification title', input(function (v) { result.title = v; }, result.title || '', 'maxlength="200"')) +
-          fld('Printed finality/status', input(function (v) { result.status = v; }, result.status || '', 'maxlength="200" aria-label="Printed finality/status"'), 'Enter the source wording; do not infer finality.') +
+          fld(result.timingCalculation && result.timingCalculation.version >= 2 ? 'Current classification status' : 'Printed finality/status',
+            input(function (v) { result.status = v; }, result.status || '', 'maxlength="200" aria-label="Printed finality/status"' +
+              (result.timingCalculation && result.timingCalculation.version >= 2 ? ' readonly' : '')),
+            result.timingCalculation && result.timingCalculation.version >= 2 ?
+              'The original source status is retained with the original observations. Confirm any change to current finality explicitly.' :
+              'Enter the source wording; do not infer finality.') +
           fld('Separate scoring-finality review', select(function (v) {
             if (v === 'user-confirmed') {
               result.finalityReview = result.finalityReview || { acceptedForScoring: true, evidence: '' };
@@ -2152,27 +2908,40 @@
           }, result.finalityReview && result.finalityReview.evidence || '',
             'rows="2"' + (result.finalityReview && result.finalityReview.acceptedForScoring ? '' : ' disabled')),
             'Required whenever a user-confirmed scoring-finality review is selected.', 'span2') +
-          fld('Source file/title', input(function (v) { result.source.file = v; }, result.source.file || '', 'maxlength="200"')) +
-          fld('Source description', input(function (v) { result.source.description = v; }, result.source.description || '', 'maxlength="1000"'), 'For an attached/private source without a public URL, identify the document without entering a local path.') +
-          fld('Official source URL', input(function (v) { result.source.url = v; }, result.source.url || '', 'type="url" maxlength="2000"'), 'HTTPS source for this exact classification.', 'span2') +
-          '</div>' + currentFinalityControl(result, 'rs') + '<h4>Source class-order review</h4><p class="small">Examine the complete classification and every source row, including printed classes, statuses and positions. This permits display-only class positions, not scoring or a change to source finality. Source or row edits invalidate the review. Evidence is private; an amended source may be identified here without changing the stored URL.</p>' +
+          (manualEntry ? '<p class="small span2">This classification was entered manually; a source reference is optional. Its status and results still need explicit review.</p>' : '') +
+          fld('Source file/title', input(function (v) { result.source.file = v; }, result.source.file || '', 'maxlength="200"'), manualEntry ? 'Optional for manual entry.' : '') +
+          fld('Source description', input(function (v) { result.source.description = v; }, result.source.description || '', 'maxlength="1000"'), manualEntry ?
+            'Optional for manual entry.' : 'For an attached/private source without a public URL, identify the document without entering a local path.') +
+          fld('Official source URL', input(function (v) { result.source.url = v; }, result.source.url || '', 'type="url" maxlength="2000"'), manualEntry ?
+            'Optional for manual entry; use HTTPS if supplied.' : 'HTTPS source for this exact classification.', 'span2') +
+          '</div>' + currentFinalityControl(result, 'rs') + '<h4>Classification class-order review</h4><p class="small">' +
+          (manualEntry ? 'Review the complete manually entered classification, including each class, status and position.' :
+            'Examine the complete classification and every source row, including printed classes, statuses and positions.') +
+          ' This permits display-only class positions, not scoring or a change to finality. Classification edits invalidate the review.</p>' +
           '<p class="small" id="rsClassOrderStatus">' + esc(classOrder.status === 'ready' ? result.timingCalculation ?
             'Calculated class order verified against stage timing.' : 'Reviewed snapshot matches.' : classOrder.reason) + '</p>' +
-          fld('Private source examination evidence', area(function (v) { A.rsClassOrderDrafts[reviewKey] = v; }, reviewDraft, 'rows="2" maxlength="1000" id="rsClassOrderEvidence"'), 'Identify the examined source and completeness evidence; do not include private competitor data.') +
+          fld(manualEntry ? 'Private review note (optional)' : 'Private source examination evidence',
+            area(function (v) { A.rsClassOrderDrafts[reviewKey] = v; }, reviewDraft, 'rows="2" maxlength="1000" id="rsClassOrderEvidence"'),
+            manualEntry ? 'Your confirmation is recorded with the reviewed classification.' :
+              'Identify the examined source and completeness evidence; do not include private competitor data.') +
           '<div class="actions">' + btn(function () {
             requireEntryContract();
             var evidence = A.rsClassOrderDrafts[reviewKey];
             if (evidence === undefined) evidence = reviewDraft;
+            if (manualEntry && (typeof evidence !== 'string' || !evidence.trim()))
+              evidence = 'Administrator confirmed the complete manually entered classification.';
             if (typeof evidence !== 'string' || !evidence.trim() || evidence.length > 1000 || /[\u0000-\u001f\u007f]/.test(evidence)) throw new Error('Provide private source examination evidence before confirming.');
             var digest = E.rallyeSportClassOrderDigest(result);
             var candidate = { version: 1, reviewed: true, digest: digest, evidence: evidence };
             var checked = E.rallyeSportClassOrder(Object.assign({}, result, { classOrderReview: candidate }));
             if (checked.status !== 'ready') throw new Error('Cannot review this class order: ' + checked.reason);
-            if (!window.confirm('I examined the complete source and every classification row, including printed class, status and positions. Confirm this exact source and row snapshot?')) return;
+            if (!window.confirm(manualEntry ?
+              'I checked the complete manually entered classification, including every class, status and position. Confirm this exact snapshot?' :
+              'I examined the complete source and every classification row, including printed class, status and positions. Confirm this exact source and row snapshot?')) return;
             result.classOrderReview = candidate;
             delete A.rsClassOrderDrafts[reviewKey];
             render();
-          }, 'Confirm complete source examination', 'tiny', 'id="rsClassOrderConfirm"') +
+          }, manualEntry ? 'Confirm complete classification' : 'Confirm complete source examination', 'tiny', 'id="rsClassOrderConfirm"') +
           (result.classOrderReview !== undefined ? btn(function () {
             delete result.classOrderReview;
             delete A.rsClassOrderDrafts[reviewKey];
@@ -2202,18 +2971,41 @@
               });
             });
             render();
-          }, result.nrRoundId || '', nrRoundChoices, 'data-rerender')) +
+          }, result.nrRoundId || '', nrRoundChoices, 'data-rerender' + (isRawTiming ? ' disabled' : ''))) +
           '</div>' +
+          (isRawTiming && !isLinkedTiming ? '<div class="card subcard"><h4>Reviewed NR master timing</h4>' +
+            '<p class="small">Choose a round, then review every suggested stage and crew mapping. An exact identity match is only a suggestion; each mapping remains visible for review.</p>' +
+            fld('NR master round', select(function (v) { chooseNrMaster(v); }, linkDraft && linkDraft.roundId || '',
+              [['', 'Choose an NR round']].concat(nrRoundChoices.slice(1)), 'data-rerender id="rsMasterRound"')) +
+            (linkDraft ? (function () {
+              var master = rawRound(linkDraft.roundId, A.year);
+              if (!master) return '<p class="bad-line">This NR round has no classification to link.</p>';
+              return '<div class="form-grid">' + result.stages.map(function (stage, i) {
+                return fld('NR stage for ' + esc(stage.label), select(function (v) { linkDraft.stages[i] = v; },
+                  linkDraft.stages[i] || '', [['', 'Choose a stage']].concat((master.stages || []).map(function (name) { return [name, name]; }))));
+              }).join('') + result.entries.map(function (entry, i) {
+                return fld('NR crew for RS car ' + esc(entry.car), select(function (v) { linkDraft.entries[i] = v; },
+                  linkDraft.entries[i] || '', [['', 'Choose a crew']].concat((master.entries || []).map(function (row) {
+                    return [String(row.car), '#' + row.car + ' ' + row.driver + (row.codriver ? ' / ' + row.codriver : '')];
+                  }))));
+              }).join('') + fld('Reason for NR to RS link', input(function (value) {
+                A.timingReasonDrafts['link:' + reviewKey] = value;
+              }, A.timingReasonDrafts['link:' + reviewKey] || '', 'maxlength="150" id="rsLinkReason"')) +
+                '</div><div class="actions">' + btn(reviewNrLink, 'Review and link NR timing', 'primary', 'id="rsLinkReview"') +
+                btn(function () { delete A.rsLinkDrafts[reviewKey]; render(); }, 'Discard link choices', 'ghost') + '</div>';
+            })() : '') + '</div>' : '') +
+          (isLinkedTiming ? '<div class="callout"><div><b>Linked to NR master timing</b><p>Review timing corrections or stage cancellations in <a href="#/results/' +
+            encodeURIComponent(result.nrRoundId) + '">the NR round</a>. RS penalties, classes and statuses remain separate.</p></div></div>' : '') +
           '<div class="section-head"><h4>Explicit RS stage selection and optional NR stage mapping</h4>' + btn(function () {
             var n = stages.length + 1, label = 'SS' + n;
             stages.push({ id: uniqueId(label.toLowerCase(), Object.fromEntries(stages.map(function (x) { return [x.id, true]; }))), label: label });
             (result.entries || []).forEach(function (entry) { entry.times = (entry.times || []).concat([null]); entry.stagePos = (entry.stagePos || []).concat([null]); if (entry.timeEvidence) entry.timeEvidence.push(null); });
             render();
-          }, '+ Add selected RS stage', 'tiny') + '</div>' +
+          }, '+ Add selected RS stage', 'tiny', isRawTiming ? 'disabled' : '') + '</div>' +
           (stages.length ? stages.map(function (stage, stageIndex) {
             var stageOptions = [['', 'RS-only / no NR mapping']].concat((nrRaw && nrRaw.stages || []).map(function (nrStage) { return [nrStage, nrStage]; }));
-            return '<div class="form-grid tight bordered">' + fld('Stable stage ID', input(function (v) { stage.id = v; }, stage.id, 'maxlength="40"')) +
-              fld('Official stage name', input(function (v) { stage.label = v; }, stage.label, 'maxlength="40"')) +
+            return '<div class="form-grid tight bordered">' + fld('Stable stage ID', input(function (v) { stage.id = v; }, stage.id, 'maxlength="40"' + (isRawTiming ? ' readonly' : ''))) +
+              fld('Official stage name', input(function (v) { stage.label = v; }, stage.label, 'maxlength="40"' + (isRawTiming ? ' readonly' : ''))) +
               fld('Explicit NR stage mapping', select(function (v) {
                 if (v) stage.nrStage = v; else delete stage.nrStage;
                 (result.entries || []).forEach(function (entry) {
@@ -2221,22 +3013,31 @@
                     entry.timeEvidence[stageIndex] = null; entry.times[stageIndex] = null;
                   }
                 });
-              }, stage.nrStage || '', stageOptions, 'data-rerender')) +
+              }, stage.nrStage || '', stageOptions, 'data-rerender' + (isRawTiming ? ' disabled' : ''))) +
               '<div class="fld">' + btn(function () {
                 if (!window.confirm('Remove this RS stage and its corresponding times?')) return;
                 stages.splice(stageIndex, 1);
                 (result.entries || []).forEach(function (entry) { entry.times.splice(stageIndex, 1); if (entry.stagePos) entry.stagePos.splice(stageIndex, 1); if (entry.timeEvidence) entry.timeEvidence.splice(stageIndex, 1); });
                 render();
-              }, 'Remove stage', 'tiny ghost') + '</div></div>';
+              }, 'Remove stage', 'tiny ghost', isRawTiming ? 'disabled' : '') + '</div></div>';
           }).join('') : '<p class="small muted">No stages selected. Add only stages supported by this RS classification.</p>') +
-          '<p class="small muted">Time reuse copies reviewed values into blank RS cells only. Existing conflicts, missing observations and RS-only crews are preserved. No NR status, class, position, penalty or points is copied; later NR edits do not update this snapshot.</p>' +
-          btn(function () { copyReviewedRsTimes(result, A.year); render(); }, 'Review and copy mapped NR stage times', 'tiny') + '</section>' +
+          (isLinkedTiming ? '<p class="small muted">These reviewed stage mappings follow the NR master after an explicit correction review.</p>' :
+            '<p class="small muted">Time reuse copies reviewed values into blank RS cells only. Existing conflicts, missing observations and RS-only crews are preserved. No NR status, class, position, penalty or points is copied; later NR edits do not update this snapshot.</p>') +
+          btn(function () { copyReviewedRsTimes(result, A.year); render(); }, 'Review and copy mapped NR stage times', 'tiny', isRawTiming ? 'disabled' : '') + '</section>' +
           rsPane('rows', pane, 'Official classification crew rows') +
+          (isRawTiming ? '<div class="callout"><div><b>Correcting imported timing</b><p>' + (isLinkedTiming ?
+            'Change RS penalties below; linked stage times are corrected in the NR round. Review recalculated totals and positions before publishing.' :
+            'Change stage times or penalties below, then review the recalculated totals and positions.') +
+            ' The original source observations are retained; existing finality reviews must be confirmed again.</p>' +
+            fld('Reason for RS timing correction', input(function (value) { A.timingReasonDrafts[reviewKey] = value; },
+              A.timingReasonDrafts[reviewKey] || '', 'maxlength="150" id="rsTimingReason"')) + '<div class="actions">' +
+            btn(reviewTimingDraft, 'Review timing corrections', 'tiny', 'id="rsTimingReview"') +
+            btn(function () { delete A.rsTimingDrafts[reviewKey]; render(); }, 'Discard timing draft', 'tiny ghost') + '</div></div></div>' : '') +
           '<div class="section-head"><h4>Official classification rows</h4>' + btn(function () {
-            result.entries.push({ car: '', driver: '', codriver: '', class: 'RS2', status: 'unreviewed', pos: null, classPos: null,
+            result.entries.push({ car: '', driver: '', codriver: '', class: manualEntry ? '' : 'RS2', status: 'unreviewed', pos: null, classPos: null,
               times: stages.map(function () { return null; }), stagePos: stages.map(function () { return null; }), penalty: null, total: null, invited: null });
             render();
-          }, '+ Add classification row', 'tiny') + '</div>' +
+          }, '+ Add classification row', 'tiny', isRawTiming ? 'disabled' : '') + '</div>' +
           (result.entries || []).map(function (entry, rowIndex) {
             function field(label, key, value, attrs) { return fld(label, input(function (v) { entry[key] = v; }, value == null ? '' : value, attrs || '')); }
             function setIdentity(role, value) {
@@ -2251,8 +3052,8 @@
             var disclosure = event.id + '-row-' + rowIndex;
             return '<details class="rs-crew-row" data-rs-disclosure="' + esc(disclosure) + '"' + (A.open[disclosure] || !entry.car ? ' open' : '') + '><summary><span class="rs-row-number">#' + esc(entry.car || '?') + '</span><span><b>' + esc(entry.driver || 'New driver') + (entry.codriver ? ' / ' + esc(entry.codriver) : '') + '</b><small>' +
               esc((entry['class'] || 'Class unknown') + ' · ' + (entry.status || 'Status unknown') + ' · Row ' + (rowIndex + 1)) + '</small></span></summary><div class="rs-row-body"><div class="actions">' +
-              btn(function () { result.entries.splice(rowIndex, 1); A.open = {}; render(); }, 'Remove row', 'tiny bad') + '</div>' +
-              '<div class="form-grid tight">' + field('Car', 'car', entry.car, 'maxlength="40"') + field('Driver profile name', 'driver', entry.driver) +
+              btn(function () { result.entries.splice(rowIndex, 1); A.open = {}; render(); }, 'Remove row', 'tiny bad', isRawTiming ? 'disabled' : '') + '</div>' +
+              '<div class="form-grid tight">' + field('Car', 'car', entry.car, 'maxlength="40"' + (isRawTiming ? ' readonly' : '')) + field('Driver profile name', 'driver', entry.driver) +
               field('Co-driver profile name', 'codriver', entry.codriver || '') +
               fld('Reviewed driver identity (optional)', select(function (v) { setIdentity('driver', v); },
                 entry.identityReview && entry.identityReview.driverId || '', identityChoices, 'data-rerender')) +
@@ -2264,11 +3065,11 @@
                 if (!entry.identityReview.driverId && !entry.identityReview.codriverId && !v) delete entry.identityReview;
               }, entry.identityReview && entry.identityReview.evidence || '', 'rows="2"'),
                 'Required when either reviewed identity is selected. Keep printed source names above unchanged; never identify a person or role from car number alone. Use an NR main spelling only for a reviewed same-event car-and-crew match.', 'span2') +
-              field('Printed RS category', 'class', entry['class'], 'maxlength="80"') +
+              field('Printed RS category', 'class', entry['class'], 'maxlength="80"' + (isRawTiming ? ' readonly' : '')) +
               field('Printed vehicle/model (optional)', 'vehicle', entry.vehicle || '', 'maxlength="200"') +
               fld('Printed RS status', entryPolicy && ['classified', 'DNF', 'DNS'].indexOf(entry.status) >= 0 ?
-                select(function (v) { entry.status = v; }, entry.status, [['classified', 'classified'], ['DNF', 'DNF'], ['DNS', 'DNS']], 'data-rerender') :
-                input(function (v) { entry.status = v; }, entry.status, 'maxlength="80" data-rerender'),
+                select(function (v) { entry.status = v; }, entry.status, [['classified', 'classified'], ['DNF', 'DNF'], ['DNS', 'DNS']], 'data-rerender' + (isRawTiming ? ' disabled' : '')) :
+                input(function (v) { entry.status = v; }, entry.status, 'maxlength="80" data-rerender' + (isRawTiming ? ' readonly' : '')),
                 entryPolicy ? 'Supported result statuses: classified, DNF, DNS. Retain printed TEST only for the reviewed launch exception; unsupported inputs block publication.' : '') +
               (entryPolicy && (entry.status === 'TEST' || E.normClass(entry['class']) === 'TEST') ?
                 fld('Private launch-only RS0 review evidence', area(function (v) {
@@ -2277,18 +3078,28 @@
                 }, entry.launchNonScoringReview && entry.launchNonScoringReview.evidence || '', 'rows="2" maxlength="1000"'),
                   'Only the explicitly confirmed launch crew, both roles, at a non-scoring event with no round number. Preserves printed TEST and all times. Never applies to later championship entries.', 'span2') : '') +
               field('Additional start evidence (optional; official DNF already establishes a start)', 'startEvidence', entry.startEvidence || '', 'maxlength="1000"') +
-              fld('Official overall position', input(function (v) { entry.pos = numOrNull(v); }, entry.pos, 'inputmode="numeric" data-rerender')) +
-              fld('Official class position', input(function (v) { entry.classPos = numOrNull(v); }, entry.classPos, 'inputmode="numeric"')) +
-              field('Official total', 'total', entry.total || '') + field('Separate penalty', 'penalty', entry.penalty || '') +
+              fld(isRawTiming ? 'Calculated overall position' : 'Official overall position', input(function (v) { entry.pos = numOrNull(v); }, entry.pos, 'inputmode="numeric" data-rerender' + (isRawTiming ? ' readonly' : ''))) +
+              fld(isRawTiming ? 'Calculated class position' : 'Official class position', input(function (v) { entry.classPos = numOrNull(v); }, entry.classPos, 'inputmode="numeric"' + (isRawTiming ? ' readonly' : ''))) +
+              field(isRawTiming ? 'Calculated total' : 'Official total', 'total', entry.total || '', isRawTiming ? 'readonly' : '') +
+              (isRawTiming ? fld('Separate penalty', input(function (v) { setTimingDraft(rowIndex, 'penalty', v.trim()); },
+                timingDraft && timingDraft.rows[rowIndex] && Object.prototype.hasOwnProperty.call(timingDraft.rows[rowIndex], 'penalty') ?
+                  timingDraft.rows[rowIndex].penalty : entry.penalty || '')) : field('Separate penalty', 'penalty', entry.penalty || '')) +
               (entryPolicy ? '<p class="small muted">Entry-based eligibility: invitation evidence does not exclude either crew role.</p>' :
                 fld('Invitation status', select(function (v) { entry.invited = v === '' ? undefined : v === 'true'; }, entry.invited == null ? '' : String(entry.invited),
                 [['', 'Unreviewed'], ['false', 'Not invitational'], ['true', 'Invitational — no championship points']], 'data-rerender'))) +
               fld('Stage times in selected-stage order', input(function (v) {
-                entry.times = v.split(',').map(function (x) { x = x.trim(); return x || null; });
-                if (entry.timeEvidence) entry.timeEvidence = entry.timeEvidence.map(function (evidence, i) { return evidence && evidence.value === entry.times[i] ? evidence : null; });
-              }, (entry.times || []).map(function (v) { return v == null ? '' : v; }).join(', '), 'placeholder="e.g. 01:23.45, 02:10.00"'), 'Comma-separated; blanks stay missing, never zero.', 'span2') +
+                var times = v.split(',').map(function (x) { x = x.trim(); return x || null; });
+                if (isRawTiming) setTimingDraft(rowIndex, 'times', times);
+                else {
+                  entry.times = times;
+                  if (entry.timeEvidence) entry.timeEvidence = entry.timeEvidence.map(function (evidence, i) { return evidence && evidence.value === entry.times[i] ? evidence : null; });
+                }
+              }, ((timingDraft && timingDraft.rows[rowIndex] && timingDraft.rows[rowIndex].times) || entry.times || []).map(function (v) { return v == null ? '' : v; }).join(', '),
+                'placeholder="e.g. 01:23.45, 02:10.00"' + (isLinkedTiming ? ' readonly' : '')), isLinkedTiming ?
+                  'Linked times are reviewed and corrected in the NR round.' : isRawTiming ?
+                  'Corrections remain a draft until reviewed; blanks stay missing, never zero.' : 'Comma-separated; blanks stay missing, never zero.', 'span2') +
               fld('Official stage positions (optional)', input(function (v) { entry.stagePos = v.split(',').map(function (x) { return x.trim() ? numOrNull(x) : null; }); },
-                (entry.stagePos || []).map(function (v) { return v == null ? '' : v; }).join(', '), 'placeholder="e.g. 2, 1"'), 'Comma-separated in selected-stage order.', 'span2') +
+                (entry.stagePos || []).map(function (v) { return v == null ? '' : v; }).join(', '), 'placeholder="e.g. 2, 1"' + (isRawTiming ? ' readonly' : '')), 'Comma-separated in selected-stage order.', 'span2') +
               fld('Row notes', area(function (v) { entry.notes = lines(v); }, (entry.notes || []).join('\n'), 'rows="2"'), '', 'span2') + '</div></div></details>';
           }).join('') +
           (!(result.entries || []).length ? '<p class="small muted">No source rows yet. Add the complete official classification; never infer missing rows from entry lists.</p>' : '') + '</section>' +
@@ -2299,11 +3110,12 @@
                 var p = (scoreRow.entries || []).filter(function (row) { return row.car === String(entry.car); })[0] || {};
                 return '<tr><td>' + esc(entry.car) + '</td><td>' + esc(entry.driver) + '</td><td class="num">' + (p.driverPoints == null ? '—' : p.driverPoints) + '</td><td>' + esc(entry.codriver || '—') + '</td><td class="num">' + (p.codriverPoints == null ? '—' : p.codriverPoints) + '</td></tr>';
               }).join('') + '</tbody></table></div>' : '<p class="small muted">No points are shown while the supported rule inputs are incomplete.</p>') + '</div>' : '<div class="card empty">No championship score is established for this event. Check Event &amp; evidence, Season setup and People &amp; eligibility.</div>') +
-          '</section>' : '<div class="card empty"><p>No classification is recorded for this event. Add its source before entering stages and crews.</p>' + btn(function () {
+          '</section>' : '<div class="card empty"><p>No classification is recorded for this event. Enter the classification manually or provide a source reference.</p>' + btn(function () {
             var id = uniqueId(event.id + '-classification', Object.fromEntries(data.results.map(function (r) { return [r.id, true]; })));
-            data.results.push({ id: id, eventId: event.id, title: 'Official RS classification', status: 'unreviewed', stages: [], source: { file: '', url: '' }, notes: [], entries: [] });
+            data.results.push({ id: id, eventId: event.id, title: '', status: '', stages: [],
+              source: { file: '', url: '', manualEntry: true }, notes: [], entries: [] });
             go(eventPath + '/source');
-          }, '+ Add classification') + '</div>') + '</article>';
+          }, '+ Add classification', '', 'id="rsAddClassification"') + '</div>') + '</article>';
     }).join('') + '</div>';
     return html;
   }
@@ -2313,6 +3125,29 @@
     var html = pageHead(A.year + ' · settings', A.year + ' season settings', 'Championship rules for this season. Changing the points scale or classes recalculates every round of the season.',
       +st.currentSeason === A.year ? '<span class="badge final">The public site opens on this season</span>' : '<div class="actions">' + btn(function () { st.currentSeason = A.year; render(); }, 'Open the public site on ' + A.year) + '</div>');
     html += aiReviewedSettingsCard(s);
+    if (A.year > 2026) {
+      var nrReviewNeeded = AI.nrRulesReviewRequired(s);
+      html += '<div class="card"><h3>NR rules for this season</h3><p>' +
+        (nrReviewNeeded ? '<strong>NR results can be published; points and standings remain unavailable until scoring is configured.</strong>' :
+          s.simpleScoring ? '<strong>A simple NR points profile is configured.</strong>' :
+          '<strong>The supported NR rules and current scoring settings have been reviewed.</strong>') +
+        ' Copied settings do not confirm a new season’s rules. Compare the actual regulations and the classes, points scales and minimum starts below.</p>' +
+        '<details open><summary>Rules implemented by the existing NR engine</summary><ul>' +
+        '<li>Use official classification order. Class-only crews are excluded from overall points and the remaining crews are re-ranked; class points use the scored-class order.</li>' +
+        '<li>Round points are overall plus class points. All rounds count without weighting or bonuses; restart scoring is not supported.</li>' +
+        '<li>Driver and co-driver receive equal points unless an explicit credit override applies. DNF counts as a zero-point start; DNS is not a start. Extra starts require official standings evidence.</li>' +
+        '<li>Eligibility uses minimum starts, with eligible crews first. Ties use overall-position countback, then name.</li>' +
+        '<li>Scored class uses a row override, then the credited driver’s season class, then the printed class. Co-driver class is display-only; there are no membership filters.</li>' +
+        '</ul></details><p class="small">Confirm only if the applicable rules are known and match every item. Unknown or different policies are unsupported; confirmation does not implement them. No source link is required for this manual review.</p>' +
+        (nrReviewNeeded && s._aiImport ? '<p class="small">This season has an existing imported regulations review. Reconcile that review above before publishing.</p>' :
+          nrReviewNeeded ? btn(function () {
+          if (A.mode === 'live' && !A.user) throw new Error('Sign in before confirming these rules.');
+          if (!window.confirm('Have you checked that every applicable NR rule matches the displayed supported policy and that the current class and points settings are correct? Unknown or different rules are not supported.')) return;
+          s._nrRulesReview = AI.confirmSupportedNrRules(s);
+          toast('Supported NR rules confirmed in the working copy. Review & publish records the signed-in administrator.', 'good');
+          render();
+        }, 'Confirm supported NR rules', 'tiny', 'id="confirmNrRules"') : '') + '</div>';
+    }
     html += '<div class="card"><h3>Championship</h3><div class="form-grid">' +
       fld('Championship name', input(function (v) { s.championship = v; }, s.championship), '', 'span2') + fld('Short name', input(function (v) { s.shortName = v; }, s.shortName)) +
       fld('Season status', select(function (v) { s.status = v; }, s.status || '', [['planned', 'Planned'], ['in progress', 'In progress'], ['complete', 'Complete']])) +
@@ -2449,6 +3284,7 @@
       var first = g.items.some(function (it) { return it.path === SITE && it.kind === 'add'; });
       return '<tr><td class="nowrap">' + esc(when(g.at)) + '</td><td>' + esc(g.message) + '</td><td class="small">' + esc(g.by) + '</td><td class="small">' + esc(g.items.map(function (it) { return label(it.path); }).join(', ')) + '</td><td>' +
         (first ? '<span class="small muted">First load</span>' : btn(function () {
+          if (pendingTiming()) throw new Error('Review or discard the pending timing correction before staging an undo.');
           if (changes().length && !window.confirm('You have unpublished changes. Undoing this change adds to them. Continue?')) return;
           if (!stageUndo(g)) return;
           A.undoMsg = 'Undo: ' + g.message; toast('Undo staged for “' + g.message + '”. Review it, then publish.', 'good'); go('#/publish');
@@ -2483,6 +3319,8 @@
       var m, t;
       if ((m = c.path.match(/rounds\/(.+)\.json$/))) t = (c.kind === 'delete' ? 'Remove ' : c.kind === 'add' ? 'Add ' : 'Update ') + c.path.split('/')[2] + ' ' + m[1] + ' results';
       else if (c.path === PEOPLE || /^data\/people\//.test(c.path)) t = 'Update competitors';
+      else if (c.path === MEMBERSHIP_NUMBERS) t = 'Update private competitor numbers';
+      else if (c.path === PREPARATION) t = 'Update private rally preparation';
       else if (c.path === SITE) t = 'Update site info';
       else if ((m = c.path.match(/seasons\/(\d+)\/season\.json$/))) t = (c.kind === 'add' ? 'Add ' : 'Update ') + m[1] + ' season settings';
       else if (/\/docs\//.test(c.path)) t = 'Update documents';
@@ -2492,15 +3330,25 @@
   }
   function viewPublish() {
     var list = changes(), unknown = legacyUnknownNames(), entryUnknown = knownNames('entries');
-    var html = pageHead(A.mode === 'live' ? esc(A.user.email) : 'Demo mode', 'Review &amp; publish', A.mode === 'live' ? 'Publishing saves everything below in one step, refreshes the public copy the website reads and records it in the History.' : 'In demo mode publishing only shows what would be saved.');
+    var privatePreparationOnly = list.length === 1 && list[0].path === PREPARATION;
+    var privateNumbersOnly = list.length === 1 && list[0].path === MEMBERSHIP_NUMBERS;
+    var privateOnly = privateOnlyChanges(list);
+    var suppressAutomaticPeople = withoutAutomaticPeople(list);
+    var html = pageHead(A.mode === 'live' ? esc(A.user.email) : 'Demo mode', 'Review &amp; publish', A.mode === 'live' ?
+      (privatePreparationOnly ? 'Saving records this private preparation in History without changing the public website.' :
+        privateOnly ? 'Saving records these private changes in History without changing the public website.' :
+        'Publishing saves everything below in one step, refreshes the public copy the website reads and records it in the History.') :
+      'In demo mode publishing only shows what would be saved.');
     if (A.lastCommit) {
       html += '<div class="callout good"><div><b>' + (A.lastCommit.demo ? 'Demo: ' + A.lastCommit.files + ' change' + (A.lastCommit.files === 1 ? '' : 's') + ' would have been saved.' : 'Published ' + A.lastCommit.files + ' change' + (A.lastCommit.files === 1 ? '' : 's') + '.') + '</b> ' +
-        (A.lastCommit.demo ? '' : 'The public site shows it now; refresh the page if it\'s already open. <a href="../#/' + A.year + '" target="_blank" rel="noopener">Open the site ↗</a>') + '</div></div>';
+        (A.lastCommit.demo ? '' : A.lastCommit.privatePreparationOnly ? 'This preparation is private; the public site is unchanged.' :
+          A.lastCommit.privateOnly ? 'These changes are private; the public site is unchanged.' :
+          'The public site shows it now; refresh the page if it\'s already open. <a href="../#/' + A.year + '" target="_blank" rel="noopener">Open the site ↗</a>') + '</div></div>';
     }
-    if (!list.length && !unknown.length && !entryUnknown.length) return html + '<div class="card empty"><h2>Nothing to publish</h2><p>Changes you make in the other sections collect here until you publish them.</p></div>';
-    var errors = [], warns = 0;
-    html += entryIdentityNotice();
-    publishIssues().forEach(function (i) { if (i.level === 'error') errors.push(label(i.path) + ': ' + i.msg); if (i.level === 'warn') warns++; });
+    if (!list.length && !unknown.length && !entryUnknown.length && !pendingTiming()) return html + '<div class="card empty"><h2>Nothing to publish</h2><p>Changes you make in the other sections collect here until you publish them.</p></div>';
+    var errors = [], warns = [];
+    if (!suppressAutomaticPeople) html += entryIdentityNotice();
+    publishIssues().forEach(function (i) { if (i.level === 'error') errors.push(label(i.path) + ': ' + i.msg); if (i.level === 'warn') warns.push(label(i.path) + ': ' + i.msg); });
     years().forEach(function (y) { try { model(y); } catch (e) { errors.push(y + ' season can\'t be calculated: ' + e.message); } });
     html += '<div class="card"><h3>' + list.length + ' change' + (list.length === 1 ? '' : 's') + '</h3><div class="changes">' + list.map(function (c) {
       var kind = { add: 'New', update: 'Changed', 'delete': 'Removed' }[c.kind];
@@ -2509,29 +3357,34 @@
       else body = '<p class="small muted">' + (c.kind === 'delete' ? 'Photo removed.' : 'Photo uploaded (' + Math.round(c.b64.length * 0.75 / 1024) + ' KB).') + '</p>';
       return '<details class="chg-item"><summary><span class="badge ' + (c.kind === 'delete' ? 'prov' : 'final') + '">' + kind + '</span> <b>' + esc(label(c.path)) + '</b></summary>' + body + '</details>';
     }).join('') + '</div></div>';
-    if (unknown.length) html += '<div class="callout"><div><b>Also adding ' + unknown.length + ' new competitor' + (unknown.length === 1 ? '' : 's') + ':</b> ' + unknown.map(function (n) { var like = E.similarNames(n, peopleDoc()); return esc(n) + (like.length ? ' <span class="small">(looks like existing <b>' + esc(like[0]) + '</b>: if it\'s the same person, add this spelling under Competitors → ' + esc(like[0]) + ' → Also printed as)</span>' : ''); }).join('; ') + '.</div></div>';
+    if (unknown.length && !suppressAutomaticPeople) html += '<div class="callout"><div><b>Also adding ' + unknown.length + ' new competitor' + (unknown.length === 1 ? '' : 's') + ':</b> ' + unknown.map(function (n) { var like = E.similarNames(n, peopleDoc()); return esc(n) + (like.length ? ' <span class="small">(looks like existing <b>' + esc(like[0]) + '</b>: if it\'s the same person, add this spelling under Competitors → ' + esc(like[0]) + ' → Also printed as)</span>' : ''); }).join('; ') + '.</div></div>';
     if (errors.length) html += '<div class="callout bad"><div><b>Fix these before publishing:</b><ul>' + errors.map(function (e) { return '<li>' + esc(e) + '</li>'; }).join('') + '</ul></div></div>';
-    else if (warns) html += '<div class="callout warn"><div>' + warns + ' check' + (warns === 1 ? '' : 's') + ' to review in the results — they don\'t stop publishing.</div></div>';
-    var ms = A.pubMsg != null ? A.pubMsg : autoMessage(list);
+    else if (warns.length) html += '<div class="callout warn"><div>' + warns.length + ' check' + (warns.length === 1 ? '' : 's') + ' to review — they don\'t stop publishing.<details><summary>Show checks</summary><ul>' + warns.map(function (w) { return '<li>' + esc(w) + '</li>'; }).join('') + '</ul></details></div></div>';
+    var ms = timingHistoryMessage() || (A.pubMsg != null ? A.pubMsg : autoMessage(list));
     if (hasPrivateMembershipNumbers()) html += '<div class="callout warn"><div>This publication/backup contains admin-only MSA/RS numbers in protected working data and History; do not copy them into public records or external tools.</div></div>';
-    html += '<div class="card"><div class="form-grid">' + fld('Describe this change (saved in the history)', input(function (v) { A.pubMsg = v; }, ms, 'id="pubMsg" maxlength="200"'), '', 'span3') + '</div><div class="actions">' +
+    html += '<div class="card"><div class="form-grid">' + fld('Describe this change (saved in the history)', input(function (v) { A.pubMsg = v; }, ms,
+      'id="pubMsg" maxlength="200"' + (timingHistoryMessage() ? ' readonly' : '')),
+      timingHistoryMessage() ? 'Reviewed change reasons are bound to this publication and cannot be removed.' : '', 'span3') + '</div><div class="actions">' +
       btn(async function () {
         if (errors.length) throw new Error('Fix the errors listed above first.');
-        var msg = (A.pubMsg != null ? A.pubMsg : ms).trim() || 'Update results data';
+        var msg = (timingHistoryMessage() || (A.pubMsg != null ? A.pubMsg : ms)).trim() || 'Update results data';
         try { A.lastCommit = await publish(msg); }
         catch (e) {
           if (e.conflict) { A.conflict = e.message; render(); return; }
           throw e;
         }
         A.pubMsg = null; A.undoMsg = null; A.conflict = null; toast(A.lastCommit.demo ? 'Demo: nothing was saved.' : 'Published.', 'good'); render();
-      }, A.mode === 'live' ? 'Publish to the website' : 'Publish (demo)', 'primary', (errors.length ? 'disabled ' : '') + 'id="pubGo"') +
+      }, A.mode === 'live' ? (privatePreparationOnly ? 'Save private preparation' :
+        privateNumbersOnly ? 'Save private numbers' : privateOnly ? 'Save private changes' : 'Publish to the website') : 'Publish (demo)', 'primary', (errors.length ? 'disabled ' : '') + 'id="pubGo"') +
       btn(function () { if (!window.confirm('Throw away all unpublished changes?')) return; return reload(); }, 'Discard all changes', 'ghost', 'id="discardBtn"') +
       btn(async function () { download('nr-rally-backup-' + new Date().toISOString().slice(0, 10) + '.json', await backupText()); }, 'Download a backup (includes these changes)', 'ghost') + '</div></div>';
     if (A.conflict) html += '<div class="callout bad"><div><b>' + esc(A.conflict) + '</b> Publishing now would overwrite their work. Download a backup (it includes your changes), reload to get the latest version, then make your edits again. ' + btn(function () { if (window.confirm('Reload the latest data and lose your unpublished changes?')) { A.conflict = null; return reload(); } }, 'Reload the latest data', 'tiny', 'id="reloadBtn"') + '</div></div>';
     return html;
   }
   async function reload() {
-    A.imp = null; A.open = {}; A.pubMsg = null; A.undoMsg = null;
+    A.imp = null; A.open = {}; A.pubMsg = null; A.undoMsg = null; A.rsTimingDrafts = {};
+    A.nrTimingDrafts = {}; A.nrStageInputs = {}; A.rsLinkDrafts = {};
+    A.timingReasons = []; A.timingReasonDrafts = {}; A.v2Revision = null; A.v2Resume = null; A.v2ProfileGuard = false; A.v2PhotoGuard = false; A.v2SiteGuard = false;
     var version = sessionVersion, user = A.user;
     if (A.mode === 'live') await liveLoad(version, user); else if (A.mode === 'demo') await demoLoad(version, user); else throw new Error('Sign in again to reload.');
     toast('Reloaded the latest data.', 'good'); if (A.empty) go('#/import'); else render();

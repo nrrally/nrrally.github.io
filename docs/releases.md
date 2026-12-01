@@ -31,6 +31,63 @@ Do not put private History identifiers, account identities, property IDs or back
 This is a human/agent release invariant, not a pre-push hook or CI gate. A failed check
 must be addressed; there is no automation that can infer approvals or certify private recovery.
 
+## V2 public and admin integration (authorized code release)
+
+- **Scope and destination:** The user requested the complete v2 live test and
+  authorized the code push to `origin/main` and Pages, based on
+  `aa05358a049cf8f7208030e6cc11f755de317b11`. Fetch and reconcile again before
+  pushing. This approval does not authorize Firebase data publication, provider
+  or rules changes, season creation, a PR, or workbook changes.
+- **Changes:** Static v2 public routes read existing published documents; the
+  classic renderer remains at `legacy.html`. The existing signed-in admin hosts
+  v2 preparation, season/rally/stage/crew management, manual worksheets,
+  source-preserving timing and status corrections, class assignments and
+  reviewed simple NR/RS points. Existing scoring remains unchanged until an
+  explicit transition; classifications can publish with points unavailable.
+  Later NR-only seasons do not acquire an RS record. Stale later-season
+  AI-import reviews remain visible as nonblocking warnings, not scoring approval.
+  Private preparation and adjustment details use the existing reviewed
+  publication, History and undo. The guide retains its reference edition.
+  The public notice shares the published site-settings read; analytics suppresses
+  stale-route events and retains opt-out, sanitized categories and admin
+  exclusions. Classification crew/scoring labels and printed-class notes remain
+  separated at desktop and mobile widths. Synthetic PDF fixtures are marked as
+  not official.
+- **Compatibility:** Coordinated shell cache version `v2-1`; host/frame contract
+  `nrrally-v2-host-27`. Close old admin tabs before using new data. No database
+  migration or production data write is part of this code release. After newer
+  preparation, timing or scoring fields are saved, older code may not safely
+  read or publish them. Roll back with compatible code or separately authorize
+  a coordinated working/public/revision/History restore. Back up photo bytes
+  before staging photo changes; History does not contain them.
+- **Validation:** All 245 synthetic Node tests in `tools/tests/*.test.js` and
+  `v2-app/tests/working-bridge.test.cjs` passed. The packaged public browser
+  test and the synthetic AI Import, authenticated-host class assignment,
+  private worksheet, manual RS, analytics, rally notice and navigation browser
+  scenarios passed with provider traffic mocked or intercepted. The latest
+  admin/public build and type-check passed using external locked dependencies;
+  a prior clean locked dependency installation succeeded. These checks cover
+  later NR-only editing and stale-review warnings without creating RS data.
+  The packaged public check also verifies classification-label separation at
+  1280px and 390px using synthetic data. A read-only comparison of the protected
+  published snapshot matched all 215 classification rows across 12 NR/RS routes
+  against the classic renderer and checked spacing at both widths.
+  They do not prove real Google sign-in or production-data acceptance. Verify
+  the deployed Pages SHA, canonical assets and public routes separately.
+- **Limitations and recovery:** Entry/start-list edits and some sporting
+  settings remain in the existing admin; unlinking after a mapped stage
+  cancellation is unsupported. An individual class change under archived RS
+  scoring requires a reviewed transition to simple points. Unknown rules,
+  unconfigured awards, non-finish awards and unresolved ties are not inferred;
+  future RS scoring needs an
+  explicitly supported profile and championship status. Private preparation is
+  subject to Firestore document
+  size limits, and unfinished frame buffers are not in backups. A protected
+  backup, integrity check and fresh read-only inventory comparison are required
+  before release. Real admin sign-in and user-operated acceptance remain
+  outstanding. The actual deployment SHA and outcome must be verified
+  separately; this record is not proof of deployment.
+
 ## Northern Regions logo favicon (authorized main release)
 
 All four HTML shells now point to `assets/nr-logo-favicon.png`, a 192px square crop

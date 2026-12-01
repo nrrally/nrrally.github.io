@@ -91,9 +91,15 @@ test('topic anchors resolve uniquely and all references are official HTTPS desti
   }
   assert.ok(!/<(?:script|iframe|form)\b|\son\w+=/i.test(html));
 });
-test('the guide is loaded before the SPA and shares the coordinated asset version', () => {
+test('both public entries include the guide and share the coordinated asset version', () => {
   const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
-  assert.ok(html.indexOf('assets/getting-started.js') < html.indexOf('assets/site.js'));
-  const versions = [...html.matchAll(/assets\/[^"]+\?v=([^"]+)/g)].map(m => m[1]);
+  const legacy = fs.readFileSync(path.join(root, 'legacy.html'), 'utf8');
+  const legacyGuide = legacy.indexOf('assets/getting-started.js');
+  assert.ok(legacyGuide >= 0 && legacyGuide < legacy.indexOf('assets/site.js'));
+  assert.match(fs.readFileSync(path.join(root, 'v2-app', 'src', 'PublishedPublic.tsx'), 'utf8'),
+    /import ['"]\.\.\/\.\.\/assets\/getting-started\.js['"]/);
+  assert.match(fs.readFileSync(path.join(root, 'assets', 'public-v2', 'public-main.js'), 'utf8'),
+    /Getting started in NR Rally/);
+  const versions = [...(html + legacy).matchAll(/assets\/[^"]+\?v=([^"]+)/g)].map(m => m[1]);
   assert.equal(new Set(versions).size, 1);
 });

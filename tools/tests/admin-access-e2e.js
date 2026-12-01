@@ -52,6 +52,27 @@ workingSeason.rallyesport = {
         total: null, penalty: null, times: [null, null], stagePos: [null, null], invited: false }
     ] }]
 };
+if (process.env.NRR_MANUAL_RS_ONLY === '1' || process.env.NRR_WORKSHEET_ONLY === '1') {
+  workingSeason.rallyesport.events.push({ id: 'synthetic-manual', name: 'Synthetic manual event',
+    dates: '', countsForChampionship: false });
+}
+if (process.env.NRR_WORKSHEET_ONLY === '1') {
+  workingSeason.rounds.push({ id: 'R2', eventId: workingSeason.events[0].id, day: 'Synthetic', date: '', results: false });
+  const prep = { version: 1, events: [], programmes: [], entries: [] };
+  for (const mode of ['nr', 'rs']) {
+    const seasonId = `season:${mode}:2026`, programmeId = `programme-${mode}`;
+    prep.events.push({ id: `event-${mode}`, seasonId, name: `Synthetic ${mode} plan`, date: '', venue: '' });
+    prep.programmes.push({ id: programmeId, seasonId, eventId: `event-${mode}`, name: `Synthetic ${mode} programme`,
+      runs: [{ id: 'run-1', label: 'SS1', included: true }], startList: [] });
+    prep.entries.push({ id: `entry-${mode}`, programmeId, car: '91', driverId: null, driverLabel: 'Alex Test',
+      codriverId: null, codriverLabel: '', className: mode === 'nr' ? 'OPEN' : 'RS2', vehicleId: null, vehicleLabel: '' });
+  }
+  fixtures[AI.preparationPath] = prep;
+  prep.worksheets = [
+    AI.preparationWorksheet(fixtures, 'programme-nr', 2026, 'nr', 'R2', 'R2'),
+    AI.preparationWorksheet(fixtures, 'programme-rs', 2026, 'rs', 'synthetic-manual', 'synthetic-worksheet-result')
+  ];
+}
 const repo = path.resolve(__dirname, '..', '..');
 const prefix = 'projects/nr-synthetic/databases/(default)/documents/';
 const docs = new Map(), writes = [], external = [], errors = [];
@@ -64,6 +85,7 @@ const privateNumbers = { format: MI.numbersFormat, version: 1,
   people: { 'alex-test': { msaNumber: '00001', rsNumbers: ['00002'] } } };
 put('docs/membership_numbers', { json: field(privateNumbers) });
 put('docs/round_2026_R1', { json: field(nrRound) });
+if (fixtures[AI.preparationPath]) put('docs/v2_preparation', { json: field(fixtures[AI.preparationPath]) });
 put('public/site', { json: field(fixtures['data/site.json']) });
 put('public/people', { json: field(fixtures['data/people.json']) });
 put('public/season_2026', { json: field({ season: AI.projectPublic(workingSeason, workingPeople), rounds: { R1: nrRound } }) });
@@ -155,6 +177,151 @@ async function main() {
       assert.equal(await page.locator('#demoBtn, .adm-main, .demo-bar, .adm-nav').count(), 0);
       assert.ok(await page.locator('.site-disclosure').isVisible());
     };
+    if (process.env.NRR_V2_SMOKE_ONLY === '1') {
+      await page.goto(base + '/admin/index.html#/');
+      await signin(); await page.click('#signInBtn'); await admin();
+      await page.locator('#openV2Btn').click();
+      const workspace = page.frameLocator('#adminV2Frame');
+      await workspace.getByRole('heading', { name: 'A calmer rally day starts here.' }).waitFor();
+      assert.match(await workspace.getByLabel('Season').locator('option:checked').innerText(), /Northern Regions Rally/);
+      await workspace.getByRole('button', { name: 'Results & standings', exact: true }).click();
+      await workspace.getByRole('heading', { name: 'Results & standings' }).waitFor();
+      assert.equal(await workspace.getByRole('heading', { name: /synthetic.*PDF|incomplete effective PDF/i }).count(), 0);
+      await workspace.getByRole('button', { name: 'Entries & timing', exact: true }).click();
+      await workspace.getByRole('button', { name: '1 Alex Test', exact: true }).click();
+      await workspace.getByRole('heading', { name: 'Assign class to car 1' }).waitFor();
+      await workspace.getByLabel('Assigned class').fill('CLUB-B');
+      await workspace.getByRole('button', { name: 'Review class draft' }).click();
+      await workspace.getByRole('button', { name: 'Stage reviewed changes' }).click();
+      await workspace.getByRole('button', { name: 'Return to existing admin' }).click();
+      await page.locator('#adminV2Frame').waitFor({ state: 'detached' });
+      assert.deepEqual(writes, []);
+      assert.deepEqual(external, []);
+      assert.deepEqual(errors, []);
+      console.log('V2 admin class assignment staged with synthetic data; no provider writes.');
+      return;
+    }
+    if (process.env.NRR_WORKSHEET_ONLY === '1') {
+      await page.goto(base + '/admin/index.html#/results/R2');
+      await signin(); await page.click('#signInBtn'); await admin();
+      await page.evaluate(() => { location.hash = '#/results/R2'; });
+      await page.waitForFunction(() => document.querySelector('main')?.getAttribute('data-admin-route') === '#/results/R2');
+      const sheet = page.locator('#preparationWorksheet');
+      await sheet.waitFor();
+      await sheet.getByLabel('Worksheet classification title').fill('Synthetic NR classification');
+      await sheet.getByLabel('Worksheet classification status').fill('Provisional classification');
+      await sheet.getByLabel('Status 1').selectOption('classified');
+      await sheet.getByLabel('Overall position 1').fill('1');
+      await sheet.getByLabel('SS1 time 1').fill('1:02.0');
+      await sheet.getByLabel('Total 1').fill('1:02.0');
+      await page.evaluate(() => { location.hash = '#/'; });
+      await page.waitForFunction(() => document.querySelector('main')?.getAttribute('data-admin-route') === '#/');
+      const firstDownload = page.waitForEvent('download');
+      await page.getByRole('button', { name: 'Download a backup', exact: true }).click();
+      const saved = JSON.parse(fs.readFileSync(await (await firstDownload).path(), 'utf8')).docs;
+      assert.equal(saved[AI.preparationPath].worksheets[0].entries[0].total, '1:02.0');
+      assert.equal(saved['data/seasons/2026/rounds/R2.json'], undefined);
+      put('docs/v2_preparation', { json: field(saved[AI.preparationPath]) });
+      await page.goto(base + '/admin/index.html#/results/R2');
+      await admin(); await page.locator('#preparationWorksheet').waitFor();
+      assert.equal(await page.locator('#preparationWorksheet').getByLabel('Total 1').inputValue(), '1:02.0');
+      await page.locator('#stagePreparationWorksheet').click();
+      await page.getByText('Private results worksheet retained').waitFor();
+      await page.evaluate(() => { location.hash = '#/rallyesport/events/synthetic-manual'; });
+      await page.waitForFunction(() => document.querySelector('main')?.getAttribute('data-admin-route') === '#/rallyesport/events/synthetic-manual');
+      const rs = page.locator('#preparationWorksheet');
+      await rs.getByLabel('Worksheet classification title').fill('Synthetic RS classification');
+      await rs.getByLabel('Worksheet classification status').fill('Provisional classification');
+      await rs.getByLabel('Status 1').selectOption('classified');
+      await rs.getByLabel('Overall position 1').fill('1');
+      await rs.getByLabel('Class position 1').fill('1');
+      await rs.getByLabel('SS1 time 1').fill('1:02.0');
+      await rs.getByLabel('Total 1').fill('1:02.0');
+      await page.locator('#stagePreparationWorksheet').click();
+      await page.getByText('Private results worksheet retained').waitFor();
+      await page.evaluate(() => { location.hash = '#/'; });
+      await page.waitForFunction(() => document.querySelector('main')?.getAttribute('data-admin-route') === '#/');
+      const finalDownload = page.waitForEvent('download');
+      await page.getByRole('button', { name: 'Download a backup', exact: true }).click();
+      const staged = JSON.parse(fs.readFileSync(await (await finalDownload).path(), 'utf8')).docs;
+      assert.equal(staged['data/seasons/2026/rounds/R2.json'].entries[0].status, 'classified');
+      const result = staged['data/seasons/2026/season.json'].rallyesport.results.find(item => item.eventId === 'synthetic-manual');
+      assert.equal(result.entries[0].total, '1:02.0');
+      assert.equal(result.source.manualEntry, true);
+      assert.equal(staged[AI.preparationPath].worksheets.length, 2);
+      assert.deepEqual(writes, []);
+      assert.deepEqual(external, []);
+      assert.deepEqual(errors, []);
+      console.log('Private NR and RS worksheet browser handoffs passed using synthetic data; no writes.');
+      return;
+    }
+    if (process.env.NRR_MANUAL_RS_ONLY === '1') {
+      const visitManual = async hash => {
+        await page.evaluate(value => { location.hash = value; }, hash);
+        await page.waitForFunction(value => document.querySelector('main')?.getAttribute('data-admin-route') === value, hash);
+      };
+      await page.goto(base + '/admin/index.html#/rallyesport/events/synthetic-manual');
+      await signin(); await page.click('#signInBtn'); await admin();
+      await visitManual('#/rallyesport/events/synthetic-manual');
+      await page.locator('#rsAddClassification').click();
+      assert.equal(await page.getByLabel('Classification title').inputValue(), '');
+      assert.equal(await page.getByLabel('Printed finality/status').inputValue(), '');
+      assert.equal(await page.getByLabel('Source file/title').inputValue(), '');
+      assert.equal(await page.getByLabel('Official source URL').inputValue(), '');
+      await page.getByLabel('Classification title').fill('Synthetic manual classification');
+      await page.getByLabel('Printed finality/status').fill('Provisional classification');
+      await visitManual('#/rallyesport/events/synthetic-manual/stages');
+      await page.getByRole('button', { name: '+ Add selected RS stage' }).click();
+      await visitManual('#/rallyesport/events/synthetic-manual/rows');
+      await page.getByRole('button', { name: '+ Add classification row' }).click();
+      assert.equal(await page.getByLabel('Printed RS category').inputValue(), '');
+      assert.equal(await page.getByLabel('Printed RS status').inputValue(), 'unreviewed');
+      await page.getByLabel('Car', { exact: true }).fill('301');
+      await page.getByLabel('Driver profile name', { exact: true }).fill('Alex Test');
+      await page.getByLabel('Printed RS category').fill('RS2');
+      await page.getByLabel('Printed RS status').fill('classified');
+      await page.getByLabel('Printed RS status').press('Tab');
+      await page.getByLabel('Official overall position').fill('1');
+      await page.getByLabel('Official overall position').press('Tab');
+      await page.getByLabel('Official class position').fill('1');
+      await page.getByLabel('Official total').fill('1:02.0');
+      await page.getByLabel('Stage times in selected-stage order').fill('1:02.0');
+      await visitManual('#/rallyesport/events/synthetic-manual/source');
+      await page.locator('#rsClassOrderConfirm').click();
+      const reviewStatus = await page.locator('#rsClassOrderStatus').innerText();
+      const notice = await page.locator('#toasts').count() ? await page.locator('#toasts').innerText() : '';
+      assert.equal(reviewStatus, 'Reviewed snapshot matches.', notice);
+      await visitManual('#/');
+      const downloadEvent = page.waitForEvent('download');
+      await page.getByRole('button', { name: 'Download a backup', exact: true }).click();
+      const backup = JSON.parse(fs.readFileSync(await (await downloadEvent).path(), 'utf8')).docs;
+      const result = backup['data/seasons/2026/season.json'].rallyesport.results.find(item =>
+        item.eventId === 'synthetic-manual');
+      assert.equal(result.source.manualEntry, true);
+      assert.equal(result.source.file, '');
+      assert.equal(result.source.url, '');
+      assert.equal(E.rallyeSportClassOrder(result).status, 'ready');
+      assert.equal(result.entries[0].class, 'RS2');
+      assert.equal(result.entries[0].status, 'classified');
+      const publicSite = JSON.parse(docs.get('public/site').fields.json.stringValue);
+      publicSite.analytics.enabled = false;
+      put('public/site', { json: field(publicSite) });
+      put('public/season_2026', { json: field({
+        season: AI.projectPublic(backup['data/seasons/2026/season.json'], backup['data/people.json']),
+        rounds: { R1: nrRound }
+      }) });
+      const publicPage = await ctx.newPage();
+      publicPage.on('pageerror', e => errors.push(e.message));
+      await publicPage.goto(base + '/index.html#/2026/rallyesport/' + encodeURIComponent(result.id) + '/classification?competition=rs');
+      await publicPage.locator('.result-source-notes summary').click();
+      await publicPage.getByText('Classification entered manually; no source reference supplied.', { exact: true }).waitFor();
+      await publicPage.close();
+      assert.deepEqual(writes, []);
+      assert.deepEqual(external, []);
+      assert.deepEqual(errors, []);
+      console.log('Manual RS admin and public browser checks passed using synthetic data; no writes.');
+      return;
+    }
     for (const hash of ['', '#/site', '#/publish', '#/history', '#/demo', '#/competitors', '#/logic/rs/rs-members', '#/rallyesport/events']) {
       await page.goto(base + '/admin/index.html' + hash); await absent();
       await page.reload(); await absent();

@@ -191,13 +191,19 @@ async function main() {
       assert.equal(hits.at(-1).page_location, base + '/#/' + category);
       if (category === 'getting-started') assert.equal(hits.at(-1).page_title, 'Getting started - Northern Regions Rally');
     }
-    assert.ok(await page.locator('main a[href="privacy.html"]').isVisible());
-    assert.ok(await page.locator('footer a[href="privacy.html"]').isVisible());
+    await page.locator('main a[href="/privacy.html"]').waitFor();
+    assert.ok(await page.locator('.site-disclosure a[href="/privacy.html"]').isVisible());
     const beforePrivate = hits.length;
-    for (const hash of ['#/admin?email=private@example.com', '#/auth/private-user', '#/unknown?search=secret']) {
+    for (const hash of ['#/admin?email=private@example.com', '#/auth/private-user', '#/unknown?search=secret',
+      '#/info/private-person', '#/standings/codrivers/not-a-route']) {
       await page.evaluate(h => location.hash = h, hash); await page.waitForTimeout(100);
     }
     assert.equal(hits.length, beforePrivate);
+    await page.evaluate(() => {
+      history.replaceState(null, '', '#/admin');
+      window.NRAnalytics.page(['info'], 2026, '#/info');
+    });
+    await page.waitForTimeout(100); assert.equal(hits.length, beforePrivate);
     await page.evaluate(() => location.hash = '#/info'); await waitHits(beforePrivate + 1);
     assert.equal(await page.evaluate(() => window.dataLayer.filter(a => a[0] === 'set').at(-1)[1].page_location), base + '/#/info');
     const beforeBack = hits.length; await page.goBack(); await page.waitForTimeout(100); assert.equal(hits.length, beforeBack);
@@ -264,8 +270,8 @@ async function main() {
     await page.goto(base + '/index.html#/info', { waitUntil: 'domcontentloaded' });
     await page.waitForFunction(() => document.querySelector('script[src^="https://www.googletagmanager.com"]'));
     await page.evaluate(() => location.hash = '#/admin');
-    await page.getByRole('heading', { name: 'Page not found' }).waitFor();
     releaseTag(); tagGate = null;
+    await page.getByText('This page is not available.', { exact: true }).waitFor();
     await page.waitForTimeout(150); assert.equal(hits.length, pendingHits);
     await page.evaluate(() => location.hash = '#/info'); await waitHits(pendingHits + 1);
     // Storage denial fails closed and remains a visible warning, including failed preference writes.

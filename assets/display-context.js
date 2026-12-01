@@ -12,7 +12,9 @@
     try { localStorage.setItem('nr-competition', mode); } catch (e) { console.warn('Competition preference could not be saved; the URL retains this choice.', e); }
   }
   function toggleTheme() {
-    var dark = theme ? theme === 'dark' : window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+    var current = document.documentElement.getAttribute('data-theme');
+    var dark = current === 'dark' ? true : current === 'light' ? false :
+      theme ? theme === 'dark' : window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
     theme = dark ? 'light' : 'dark';
     document.documentElement.setAttribute('data-theme', theme);
     try { localStorage.setItem('nr-theme', theme); } catch (e) { console.warn('Theme preference could not be saved; the current page still uses this theme.', e); }
@@ -75,7 +77,7 @@
   setCompetition(mode);
   if (theme === 'light' || theme === 'dark') document.documentElement.setAttribute('data-theme', theme);
   window.NRDisplay = { competition: function () { return mode; }, setCompetition: setCompetition,
-    controls: controls, mount: mount, welcome: welcome, closeWelcome: closeWelcome };
+    controls: controls, mount: mount, welcome: welcome, closeWelcome: closeWelcome, toggleTheme: toggleTheme };
   window.addEventListener('DOMContentLoaded', function () {
     if (!document.body.hasAttribute('data-disclaimer')) return;
     var header = document.querySelector('.header-inner');

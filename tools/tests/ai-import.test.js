@@ -2,6 +2,7 @@ const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const AI = require('../../assets/ai-import.js');
 const E = require('../../assets/engine.js');
+const P = require('../../assets/public-model.js');
 const F = require('./ai-fixtures.js');
 const approvals = { rules: true, evidence: true };
 function plan(p, docs = F.docs(), choices = {}) { return AI.plan(p, docs, choices, approvals); }
@@ -9,6 +10,123 @@ function rejects(mutator, task = 'season') {
   const p = F.payload(task, task === 'season' ? 2027 : 2026); mutator(p);
   assert.ok(AI.assess(p).errors.length, 'Expected rejection');
 }
+function preparedWorksheetFixture(mode) {
+  const { docs } = F.preEventEntries(), seasonId = `season:${mode}:2026`;
+  docs[AI.preparationPath] = {
+    version: 1,
+    events: [{ id: 'event-plan', seasonId, name: 'Synthetic plan', date: '', venue: '' }],
+    programmes: [{ id: 'programme-plan', seasonId, eventId: 'event-plan', name: 'Synthetic programme',
+      runs: [{ id: 'run-1', label: 'SS1', included: true }, { id: 'run-2', label: 'SS2', included: true }],
+      startList: [] }],
+    entries: [{ id: 'entry-plan', programmeId: 'programme-plan', car: '91', driverId: null,
+      driverLabel: 'Alex Test', codriverId: null, codriverLabel: '', className: mode === 'nr' ? 'OPEN' : 'RS2',
+      vehicleId: null, vehicleLabel: 'Synthetic vehicle' }]
+  };
+  return docs;
+}
+test('prepared NR and RS worksheets stay private until an explicit, valid classification is reviewed', () => {
+  for (const mode of ['nr', 'rs']) {
+    const docs = preparedWorksheetFixture(mode), prep = docs[AI.preparationPath];
+    const target = mode === 'nr' ? 'R1' : 'rs-r5', resultId = mode === 'nr' ? target : 'synthetic-result';
+    const sheet = AI.preparationWorksheet(docs, 'programme-plan', 2026, mode, target, resultId);
+    prep.worksheets = [sheet];
+    assert.deepEqual(AI.validatePreparation(prep, docs), []);
+    assert.deepEqual(AI.validateDocuments(docs).filter(issue => issue.level === 'error'), []);
+    assert.equal(sheet.entries[0].status, 'unreviewed');
+    assert.deepEqual(sheet.entries[0].times, ['', '']);
+    assert.throws(() => AI.acceptPreparationWorksheet(docs, 2026, mode, target), /title and status/);
+    sheet.title = 'Synthetic classification';
+    sheet.status = 'Provisional classification';
+    assert.throws(() => AI.acceptPreparationWorksheet(docs, 2026, mode, target), /explicit status/);
+    Object.assign(sheet.entries[0], { status: 'classified', pos: '1', classPos: mode === 'rs' ? '1' : '',
+      times: ['1:00.0', '2:00.0'], total: '3:00.0' });
+    sheet.entries[0].times[0] = 'unfinished';
+    assert.deepEqual(AI.validateDocuments(docs).filter(issue => issue.level === 'error'), []);
+    assert.throws(() => AI.acceptPreparationWorksheet(docs, 2026, mode, target), /time/);
+    sheet.entries[0].times[0] = '1:00.0';
+    const before = structuredClone(docs);
+    const result = AI.acceptPreparationWorksheet(docs, 2026, mode, target);
+    assert.deepEqual(docs, before, 'Review must not mutate private or working documents');
+    assert.deepEqual(result.entries[0].times, ['1:00.0', '2:00.0']);
+    assert.equal(result.entries[0].status, 'classified');
+    assert.equal(result.source.file, '');
+    assert.equal(result.source.url, '');
+    if (mode === 'rs') assert.equal(result.source.manualEntry, true);
+    const converted = AI.materializePreparationWorksheet(docs, 'programme-plan');
+    assert.deepEqual(docs, before);
+    assert.deepEqual(converted.documents[AI.preparationPath], before[AI.preparationPath]);
+    if (mode === 'nr') {
+      assert.deepEqual(converted.documents['data/seasons/2026/rounds/R1.json'], result);
+      assert.equal(converted.documents['data/seasons/2026/season.json'].rounds[0].results, true);
+    } else assert.deepEqual(converted.documents['data/seasons/2026/season.json'].rallyesport.results.at(-1), result);
+    assert.throws(() => AI.preparationWorksheet(docs, 'programme-plan', 2026, mode, target, resultId), /already exists/);
+    const changed = F.copy(docs);
+    if (mode === 'nr') changed['data/seasons/2026/season.json'].rounds[0].results = true;
+    else changed['data/seasons/2026/season.json'].rallyesport.results.push({ id: 'occupied', eventId: target });
+    assert.throws(() => AI.acceptPreparationWorksheet(changed, 2026, mode, target), /already|no longer/);
+  }
+});
+test('prepared worksheet rejects contradictory or ambiguous result inputs', () => {
+  const docs = preparedWorksheetFixture('nr'), prep = docs[AI.preparationPath];
+  const sheet = AI.preparationWorksheet(docs, 'programme-plan', 2026, 'nr', 'R1', 'R1');
+  prep.worksheets = [sheet];
+  sheet.title = 'Synthetic classification'; sheet.status = 'Provisional classification';
+  Object.assign(sheet.entries[0], { status: 'DNS', times: ['1:00.0', ''] });
+  assert.throws(() => AI.acceptPreparationWorksheet(docs, 2026, 'nr', 'R1'), /DNS cannot have stage times/);
+  Object.assign(sheet.entries[0], { status: 'DNF', times: ['', ''], pos: '1' });
+  assert.throws(() => AI.acceptPreparationWorksheet(docs, 2026, 'nr', 'R1'), /DNF or DNS/);
+  Object.assign(sheet.entries[0], { status: 'classified', pos: '1.5' });
+  assert.throws(() => AI.acceptPreparationWorksheet(docs, 2026, 'nr', 'R1'), /positive whole number/);
+  const duplicate = F.copy(sheet); duplicate.programmeId = 'programme-missing';
+  prep.worksheets.push(duplicate);
+  assert.ok(AI.validatePreparation(prep, docs).some(message => /duplicates|different or missing/.test(message)));
+});
+test('future worksheet conversions do not approve copied NR or RS rules', () => {
+  for (const mode of ['nr', 'rs']) {
+    const docs = preparedWorksheetFixture(mode);
+    const season = F.copy(docs['data/seasons/2026/season.json']);
+    season.year = 2027;
+    season.rallyesport.results = [];
+    delete season.rallyesport.eligibilityPolicy;
+    delete season.rallyesport.starterMinimumReview;
+    delete season.rallyesport.membershipReview;
+    docs['data/seasons/2027/season.json'] = season;
+    docs['data/site.json'].seasons.push({ year: 2027, label: 'Synthetic 2027' });
+    const prep = docs[AI.preparationPath], seasonId = `season:${mode}:2027`;
+    prep.events[0].seasonId = seasonId;
+    prep.programmes[0].seasonId = seasonId;
+    const target = mode === 'nr' ? 'R1' : 'rs-r5';
+    const sheet = AI.preparationWorksheet(docs, 'programme-plan', 2027, mode, target,
+      mode === 'nr' ? target : 'future-result');
+    prep.worksheets = [sheet];
+    sheet.title = 'Synthetic classification';
+    sheet.status = 'Provisional classification';
+    Object.assign(sheet.entries[0], { status: 'classified', pos: '1', classPos: mode === 'rs' ? '1' : '',
+      times: ['1:00.0', '2:00.0'], total: '3:00.0' });
+    const converted = AI.materializePreparationWorksheet(docs, 'programme-plan').documents;
+    if (mode === 'nr') {
+      assert.deepEqual(AI.validateDocuments(converted).filter(issue => issue.level === 'error'), []);
+      const projected = AI.projectPublic(converted['data/seasons/2027/season.json'], converted['data/people.json']);
+      assert.equal(projected.nrPointsUnconfigured, true);
+      const model = E.buildSeason({ season: projected, rounds: {
+        R1: AI.projectPublic(converted['data/seasons/2027/rounds/R1.json'], converted['data/people.json'])
+      }, people: converted['data/people.json'], publicProjection: true });
+      assert.equal(model.rounds[0].entries[0].total, 180);
+      assert.equal(model.rounds[0].entries[0].points.total, null);
+      assert.equal(model.standings.drivers[0].total, null);
+      assert.equal(model.standings.drivers[0].rank, null);
+      assert.equal(P.home(model, 'nr').scoring.available, false);
+      assert.equal(P.result(model, 'nr', 'R1', 'classification', {}).pointsStatus, 'unavailable');
+    } else {
+      const projected = AI.projectPublic(converted['data/seasons/2027/season.json'],
+        converted['data/people.json']);
+      assert.equal(projected.rallyesport.results.at(-1).entries[0].total, '3:00.0');
+      assert.equal(projected.rallyesport.scoring.status, 'unconfigured');
+      assert.deepEqual(projected.rallyesport.scoring.results, []);
+      assert.equal(projected.rallyesport.scoring.standings, null);
+    }
+  }
+});
 test('NR final replacement leaves identical points alone, rechecks changed results and refuses a downgrade', () => {
   const provisional = F.payload('results', 2026);
   provisional.rounds[0].status = 'Provisional classification';
@@ -120,7 +238,7 @@ test('slug collisions allocate stable IDs, while cross-profile aliases block', (
   const p = F.payload('competitors', 2026); p.competitors[1].aliases = ['Alex Test'];
   assert.ok(plan(p, docs, { new: 'new' }).errors.some(e => /Ambiguous/.test(e)));
 });
-test('amendments preserve omitted data and invalidate MSA confirmation; manual settings edits block until reviewed', () => {
+test('amendments preserve omitted data and manual settings edits invalidate imported scoring review', () => {
   const r = plan(F.payload()), p = F.payload('amendment');
   r.docs['data/seasons/2027/season.json'].msa.confirmedRounds = ['R1'];
   p.season = { pointsScale: { overall: [12], cls: [4] } };
@@ -131,6 +249,134 @@ test('amendments preserve omitted data and invalidate MSA confirmation; manual s
   s.minStarts = 3; assert.ok(AI.validateDocuments(a.docs).some(e => /changed/.test(e.msg)));
   s._aiImport.signature = AI.signature(s); assert.deepEqual(AI.validateDocuments(a.docs).filter(i => i.level === 'error'), []);
   s._aiImport.version = 2; assert.ok(AI.validateDocuments(a.docs).some(i => /Unknown AI/.test(i.msg)));
+});
+test('reviewed calendar edits preserve imported rules evidence without approving rule changes', () => {
+  const imported = plan(F.payload('season', 2027));
+  assert.deepEqual(imported.errors, []);
+  const path = 'data/seasons/2027/season.json', season = imported.docs[path];
+  const originalReview = structuredClone(season._aiImport), event = season.events[0];
+  const change = AI.updateWorkingCalendarEvent(imported.docs, 'season:nr:2027', event.id,
+    { name: event.name + ' updated', dates: event.dates || '', venue: event.venue || '' });
+  const amended = change.documents[path];
+  assert.equal(amended._aiImport.signature, originalReview.signature);
+  assert.deepEqual(amended._aiImport.rules, originalReview.rules);
+  assert.deepEqual(amended._aiImport.sources, originalReview.sources);
+  assert.equal(amended._aiImport.calendarReviewedDigest, E.sha256Text(AI.signature(amended)));
+  assert.equal(AI.nrRulesReviewRequired(amended), false);
+  assert.deepEqual(AI.validateDocuments(change.documents).filter(issue => issue.level === 'error'), []);
+  amended.minStarts++;
+  assert.ok(AI.validateDocuments(change.documents).some(issue => /changed or are unapproved/.test(issue.msg)));
+  assert.equal(AI.nrRulesReviewRequired(amended), true);
+
+  const stale = structuredClone(imported.docs);
+  stale[path].minStarts++;
+  const staleChange = AI.updateWorkingCalendarEvent(stale, 'season:nr:2027', event.id,
+    { name: event.name + ' updated', dates: event.dates || '', venue: event.venue || '' });
+  assert.equal(AI.nrRulesReviewRequired(staleChange.documents[path]), true);
+  assert.equal(staleChange.documents[path]._aiImport.signature, originalReview.signature);
+  assert.equal(staleChange.documents[path]._aiImport.calendarReviewedDigest, undefined);
+
+  const withPlan = structuredClone(imported.docs);
+  withPlan['data/seasons/2026/season.json'].rallyesport = { events: [], results: [], entryLists: [] };
+  withPlan[AI.preparationPath] = {
+    version: 1,
+    events: [{ id: 'event-plan', seasonId: 'season:nr:2027', name: 'Fictional rally', date: '', venue: '' }],
+    programmes: [{ id: 'programme-plan', seasonId: 'season:nr:2027', eventId: 'event-plan',
+      name: 'Fictional programme', runs: [{ id: 'run-1', label: 'SS1', included: true }], startList: [] }],
+    entries: []
+  };
+  const added = AI.createPreparationCalendarWorksheet(withPlan, 'programme-plan', null).documents;
+  assert.equal(added[path]._aiImport.signature, originalReview.signature);
+  assert.equal(added[path]._aiImport.calendarReviewedDigest, E.sha256Text(AI.signature(added[path])));
+  assert.deepEqual(AI.validateDocuments(added).filter(issue => issue.level === 'error'), []);
+});
+test('future NR results hold points until configured without changing legacy seasons', () => {
+  const legacy = plan(F.payload('results', 2026));
+  assert.deepEqual(legacy.errors, []);
+  const legacySeason = legacy.docs['data/seasons/2026/season.json'];
+  assert.equal(AI.nrRulesReviewRequired(legacySeason), false);
+  assert.doesNotThrow(() => AI.projectPublic(legacySeason, legacy.docs['data/people.json']));
+  assert.equal(E.buildSeason({ season: legacySeason,
+    rounds: { R1: legacy.docs['data/seasons/2026/rounds/R1.json'] },
+    people: legacy.docs['data/people.json'] }).standings.drivers[0].total, 15);
+
+  const future = F.copy(legacy.docs), path = 'data/seasons/2027/season.json';
+  future['data/site.json'].seasons.push({ year: 2027, label: '2027' });
+  future[path] = F.copy(legacySeason);
+  future[path].year = 2027;
+  future[path].rounds[0].results = false;
+  assert.equal(AI.nrRulesReviewRequired(future[path]), true);
+  assert.deepEqual(AI.validateDocuments(future).filter(i => i.level === 'error'), []);
+  assert.doesNotThrow(() => AI.projectPublic(future[path], future['data/people.json']));
+  const preview = plan(F.payload('results', 2027), future);
+  assert.deepEqual(preview.errors, []);
+  assert.equal(preview.afterModel.nrPointsUnconfigured, true);
+  assert.equal(preview.afterModel.rounds[0].entries[0].points.total, null);
+  future[path].rounds[0].results = true;
+  future['data/seasons/2027/rounds/R1.json'] = F.copy(legacy.docs['data/seasons/2026/rounds/R1.json']);
+  assert.deepEqual(AI.validateDocuments(future).filter(i => i.level === 'error'), []);
+  assert.equal(AI.projectPublic(future[path], future['data/people.json']).nrPointsUnconfigured, true);
+  for (const forged of [true, false]) {
+    const invalid = F.copy(future);
+    invalid[path].nrPointsUnconfigured = forged;
+    assert.ok(AI.validateDocuments(invalid).some(i => i.level === 'error' && /NR points availability is derived/.test(i.msg)));
+  }
+  const statuses = F.copy(future['data/seasons/2027/rounds/R1.json']);
+  statuses.entries.push({ ...statuses.entries[0], car: '91', driver: 'Fictional DNF', codriver: '',
+    status: 'DNF', pos: null, total: null });
+  statuses.entries.push({ ...statuses.entries[0], car: '92', driver: 'Fictional DNS', codriver: '',
+    status: 'DNS', pos: null, total: null, times: [null, null], stagePos: [null, null] });
+  const held = E.buildSeason({ season: AI.projectPublic(future[path], future['data/people.json']),
+    rounds: { R1: statuses }, people: future['data/people.json'], publicProjection: true });
+  assert.ok(held.rounds[0].entries.every(entry => entry.points.total === null));
+  future[path]._aiImport = { version: 1, approved: true, signature: AI.signature(future[path]) };
+  assert.equal(AI.nrRulesReviewRequired(future[path]), true);
+  delete future[path]._aiImport;
+  delete future['data/seasons/2027/rounds/R1.json']._aiImport;
+  future[path].documents = [];
+  future['data/seasons/2027/rounds/R1.json'].source = { file: '', url: '' };
+  future[path]._nrRulesReview = AI.confirmSupportedNrRules(future[path]);
+  assert.equal(AI.nrRulesReviewRequired(future[path]), false);
+  assert.deepEqual(AI.validateDocuments(future).filter(i => i.level === 'error'), []);
+  assert.equal('_nrRulesReview' in AI.projectPublic(future[path], future['data/people.json']), false);
+  future[path].events[0].name = 'Updated fictional event';
+  future[path].rounds[0].day = 'Updated fictional day';
+  future['data/seasons/2027/rounds/R1.json'].entries[0].times[0] = '1:01.0';
+  future['data/seasons/2027/rounds/R1.json'].entries[0].total = '3:01.0';
+  assert.equal(AI.nrRulesReviewRequired(future[path]), false);
+  assert.deepEqual(AI.validateDocuments(future).filter(i => i.level === 'error'), []);
+  future[path].pointsScale.overall[0]++;
+  assert.equal(AI.nrRulesReviewRequired(future[path]), true);
+  assert.deepEqual(AI.validateDocuments(future).filter(i => i.level === 'error'), []);
+  assert.equal(AI.projectPublic(future[path], future['data/people.json']).nrPointsUnconfigured, true);
+  future[path]._nrRulesReview = AI.confirmSupportedNrRules(future[path]);
+  future[path]._nrRulesReview.profile = 'unknown-policy';
+  assert.equal(AI.nrRulesReviewRequired(future[path]), true);
+
+  const reviewedSeason = plan(F.payload('season', 2027));
+  assert.deepEqual(reviewedSeason.errors, []);
+  const reviewedResults = plan(F.payload('results', 2027), reviewedSeason.docs);
+  assert.deepEqual(reviewedResults.errors, []);
+  const season = reviewedResults.docs[path];
+  assert.equal(AI.nrRulesReviewRequired(season), false);
+  assert.deepEqual(AI.validateDocuments(reviewedResults.docs).filter(i => i.level === 'error'), []);
+  assert.doesNotThrow(() => AI.projectPublic(season, reviewedResults.docs['data/people.json']));
+  season._aiImport.rules.ranking.assessment = 'unknown';
+  assert.equal(AI.nrRulesReviewRequired(season), true);
+  assert.equal(AI.projectPublic(season, reviewedResults.docs['data/people.json']).nrPointsUnconfigured, true);
+  const issues = AI.validateDocuments(reviewedResults.docs);
+  assert.ok(issues.some(i => i.level === 'warn' && /Unsupported, uncited or unresolved/.test(i.msg)));
+  assert.ok(!issues.some(i => i.level === 'error'));
+  season.simpleScoring = { kind: 'simple-v1', classScale: ['8'], overallScale: ['0'], classScales: {} };
+  assert.equal(AI.nrRulesReviewRequired(season), false);
+  assert.ok(!AI.validateDocuments(reviewedResults.docs).some(i => i.level === 'error'));
+  assert.equal(season._aiImport.rules.ranking.assessment, 'unknown');
+  const legacyReview = F.copy(reviewedResults.docs);
+  const legacyPath = 'data/seasons/2026/season.json';
+  legacyReview[legacyPath]._aiImport = F.copy(season._aiImport);
+  assert.ok(AI.validateDocuments(legacyReview).some(i => i.path === legacyPath && i.level === 'error'));
+  legacyReview[legacyPath].simpleScoring = F.copy(season.simpleScoring);
+  assert.ok(!AI.validateDocuments(legacyReview).some(i => i.path === legacyPath && i.level === 'error'));
 });
 test('same car with different crew does not inherit old credit/skip-sum overrides', () => {
   const p = F.payload('results', 2026), r = plan(p), old = r.docs['data/seasons/2026/rounds/R1.json'].entries[0];

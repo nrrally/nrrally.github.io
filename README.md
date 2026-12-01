@@ -1,6 +1,6 @@
 # Northern Regions Rally — results site
 
-Results, standings, crew profiles and interactive stage graphs for the MSA Northern Regions Regional Rally Championship. Everything is built only from the official classification PDFs, never from live timing.
+Results, standings, crew profiles and interactive stage graphs for the Northern Regions Rally and RallyeSport competitions. Classifications can be entered manually or prepared from supplied results; the site is not a live timing feed.
 
 **Recovering the solution or starting a fresh chat?** Start with [the maintainer index](docs/README.md)
 and [the comprehensive recovery guide](docs/recovery.md). Read [AGENTS.md](AGENTS.md) before changes.
@@ -19,7 +19,7 @@ The setup has three parts:
 GitHub holds the code. There are no application servers to run; the design uses Firebase's
 free plan within its quotas. Monitor usage and provider changes rather than assuming unlimited free service.
 
-**Code baseline: v4.** Results and competitor data come only from Firestore; there is no bundled data or file fallback. Keep backups, official PDFs and the private test kit outside this repository. For an existing installation, preserve `assets/firebase-config.js` and follow the code-update checklist in `docs/runbook.md` rather than repeating first-time setup.
+**Code baseline: v2 interface on the existing v4 data and hosting foundation.** Results and competitor data come only from Firestore; there is no bundled data or file fallback. Keep backups, official PDFs and the private test kit outside this repository. For an existing installation, preserve `assets/firebase-config.js` and follow the code-update checklist in `docs/runbook.md` rather than repeating first-time setup.
 
 ## One-off setup
 
@@ -54,14 +54,9 @@ free plan within its quotas. Monitor usage and provider changes rather than assu
 
 Follow `docs/data-entry-guide.md`. In short:
 
-1. **Import:**
-   - **For a PDF in the usual layout:** open it in Chrome or Edge, press **Ctrl+A** then **Ctrl+C**, and paste it under Results → the round.
-   - **For a scan or a new layout:** use the **spreadsheet template**.
-2. **Check:**
-   - Make sure the import summary says every classified row adds up.
-   - Fix any errors.
-   - Read the checks, including look-alike names and crews that retired part-way.
-3. **Publish:** go to **Review & publish**. It's live straight away.
+1. Sign in, choose **Open v2**, select the season and competition, and use **Entries & timing** to enter or correct the relevant stages, crews and times. Manual worksheets do not require AI Import or a source link.
+2. Review the classification, assigned classes and configured points. An unconfigured points policy leaves points unavailable; it does not prevent an otherwise valid classification from being published.
+3. Return to **Review & publish**, review the changes and publish. Timing corrections can require reconfirming finality. The existing admin remains available for tasks not yet integrated into v2.
 
 Sports/settings edits stay in the draft until you publish; History can stage previous document versions for review. Photos are not recoverable from History, and admin-list edits take effect immediately outside the publish flow.
 

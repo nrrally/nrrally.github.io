@@ -15,6 +15,31 @@ Data is stored in a stable layout (`prettyJson` in `engine.js`), so the history'
 | `data/seasons/<year>/rounds/<id>.json` | `docs/round_<year>_<id>` | included in `public/season_<year>` |
 | a profile photo | `photos/<personId>`: `{ b64, type }`, a JPEG up to 640 px | the same document (public) |
 
+## V2 working and published data
+
+`data/v2-preparation.json` maps to the admin-only `docs/v2_preparation`.
+It holds private season/rally/programme plans, vehicles, draft crews, class
+assignments, worksheets and detailed timing adjustments; it has no public
+projection. Saved changes use the existing protected History, backup, revision
+and undo flow. Unfinished controls still in the open frame are not saved and
+are not included in a backup.
+
+An explicitly reviewed `simpleScoring` profile on the NR season or its
+`rallyesport` object has `kind: "simple-v1"`, `classScale`, `overallScale`,
+and `classScales` keyed by normalized class. Point values are non-negative
+strings. A zero-only list disables that component; missing finishing-place
+awards are unavailable rather than inferred. Assigned classes are retained
+separately from source classes. `nrPointsUnconfigured` in the public projection
+means later-season NR points have not been established; future RS scoring is
+likewise unavailable without a supported profile.
+
+V2 timing and preparation records extend existing provenance shapes. Original
+observations remain distinct from effective corrections; saved adjustment
+details and sporting changes are published together with grouped History and
+undo. Older validators can reject newer shapes, so retain compatible code after
+these fields are saved or use a separately authorized coordinated data restore.
+See [recovery.md](recovery.md#v2-interface-and-data-compatibility).
+
 Other database documents:
 
 | Document | Contents |

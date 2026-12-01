@@ -1,5 +1,36 @@
 # Testing
 
+## V2 packaged release
+
+With Node 22 and dependencies installed from `v2-app/package-lock.json`, run
+`npm ci`, `npm run typecheck` and `npm run build` in `v2-app`. The build emits
+the admin frame and public assets under `assets/`; do not commit `node_modules`,
+private fixtures or provider snapshots.
+
+Run the focused synthetic suite from the repository root:
+
+```
+node --test v2-app/tests/working-bridge.test.cjs v2-app/tests/public-entry-browser.test.cjs tools/tests/published-data.test.js tools/tests/ai-import.test.js tools/tests/rallyesport.test.js tools/tests/public-display.test.js tools/tests/season-readiness.test.js
+```
+
+Set `NRR_PLAYWRIGHT_PATH` and `NRR_BROWSER_PATH` to an external Playwright
+installation and browser executable so the public browser check is not skipped.
+It checks that crew/scoring labels and printed-class notes remain visually
+separated at desktop and mobile widths using synthetic classifications.
+For the packaged authenticated-host smoke test, set `PLAYWRIGHT_MODULE`,
+`PLAYWRIGHT_EXECUTABLE_PATH` and `NRR_V2_SMOKE_ONLY=1`, then run
+`node tools/tests/admin-access-e2e.js`. The synthetic fixtures include a working
+season without optional RS entry lists; provider traffic is intercepted and the
+smoke test rejects writes. The bridge tests also exercise a later NR-only season
+with stale imported review metadata: timing corrections, class/points review,
+stage and crew additions preserve the original review and do not create RS data.
+Separate worksheet and manual RS scenarios use
+`NRR_WORKSHEET_ONLY=1` and `NRR_MANUAL_RS_ONLY=1`.
+
+These checks do not prove real Google sign-in or actual-data acceptance. Verify
+the deployed Pages SHA, canonical public routes and authorized admin access after
+the approved release; do not perform an unapproved production data publication.
+
 ## Northern Regions logo favicon (local candidate)
 
 Run `node --test tools\tests\seo.test.js` to check all four shells advertise only

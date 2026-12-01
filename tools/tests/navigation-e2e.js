@@ -62,7 +62,7 @@ async function main() {
       for (const width of [1440, 1201, 1200, 1199, 1024, 768, 390, 320]) {
         await page.setViewportSize({ width, height: 900 });
         for (const competition of ['nr', 'rs']) {
-          await page.goto(base + '/index.html#/2026/?competition=' + competition);
+          await page.goto(base + '/legacy.html#/2026/?competition=' + competition);
           await page.locator('#competitionBtn').waitFor();
           await page.evaluate(t => localStorage.setItem('nr-theme', t), theme);
           await page.reload(); await page.locator('#competitionBtn').waitFor();
@@ -151,7 +151,29 @@ async function main() {
       }
     }
     await page.setViewportSize({ width: 1440, height: 900 });
-    await page.goto(base + '/index.html#/?competition=nr'); await nav().waitFor();
+    for (const competition of ['nr', 'rs']) {
+      await page.goto(base + '/legacy.html#/2026/?competition=' + competition);
+      await page.reload();
+      const chooser = page.locator('#publicExplorerRound');
+      await chooser.waitFor();
+      const action = page.locator('.public-explorer-actions');
+      assert.equal(await action.isVisible(), false);
+      const option = chooser.locator('option').nth(1);
+      await chooser.selectOption(await option.getAttribute('value'));
+      assert.equal(await action.isVisible(), true);
+      const classification = action.getByRole('link', { name: 'Classification', exact: true });
+      const graph = action.getByRole('link', { name: 'Stage graph', exact: true });
+      assert.match(await classification.getAttribute('href'),
+        competition === 'nr' ? /^#\/2026\/round\/R1\/classification\?/ : /^#\/2026\/rallyesport\/[^/]+\/classification\?/);
+      assert.ok((await graph.getAttribute('href')).includes('competition=' + competition));
+      await chooser.selectOption('');
+      assert.equal(await action.isVisible(), false);
+      await chooser.selectOption(await option.getAttribute('value'));
+      await classification.click();
+      await page.getByRole('region', { name: 'Classification table' }).waitFor();
+      assert.ok(page.url().includes('competition=' + competition));
+    }
+    await page.goto(base + '/legacy.html#/?competition=nr'); await nav().waitFor();
     await nav().getByRole('link', { name: 'Standings', exact: true }).focus();
     await page.setViewportSize({ width: 1200, height: 900 });
     await page.waitForFunction(() => document.activeElement.id === 'navigationToggle');

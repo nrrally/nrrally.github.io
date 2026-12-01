@@ -1,7 +1,9 @@
 /* Shared public notice: independent of results, never loaded by the admin. */
-(function () {
+(function (root) {
   'use strict';
-  var E = window.NREngine, FB = window.NR_FIREBASE || {};
+  function create(options) {
+  var E = options.engine, FB = options.firebase || {};
+  var active = true;
   var key = 'nr-active-rally-bypass', memoryBypass = '', current = '', reminder, dialog;
   var disclaimer = document.body.hasAttribute('data-disclaimer');
   function esc(s) {
@@ -81,7 +83,7 @@
     dialog.addEventListener('cancel', function (e) { e.preventDefault(); dismiss(); });
     if (!disclaimer && !bypassed(current)) show();
   }
-  var sitePromise = FB.projectId ? fetch('https://firestore.googleapis.com/v1/projects/' + encodeURIComponent(FB.projectId) +
+  var sitePromise = options.sitePromise || (FB.projectId ? fetch('https://firestore.googleapis.com/v1/projects/' + encodeURIComponent(FB.projectId) +
     '/databases/(default)/documents/public/site', { cache: 'no-store' }).then(function (r) {
     if (r.status === 404) return null;
     if (!r.ok) throw new Error('The results database returned ' + r.status + '.');
@@ -90,7 +92,11 @@
     if (!d) return null;
     if (!d.fields || !d.fields.json || typeof d.fields.json.stringValue !== 'string') throw new Error('The published site settings are invalid.');
     return JSON.parse(d.fields.json.stringValue);
-  }) : Promise.resolve(null);
-  sitePromise.then(setSite).catch(unavailable);
-  window.NRRallyNotice = { sitePromise: sitePromise };
-})();
+  }) : Promise.resolve(null));
+  sitePromise.then(function (site) { if (active) setSite(site); })
+    .catch(function (err) { if (active) unavailable(err); });
+  return { sitePromise: sitePromise, destroy: function () { active = false; clear(); } };
+  }
+  if (typeof module !== 'undefined' && module.exports) module.exports = { create: create };
+  else root.NRRallyNotice = create({ engine: root.NREngine, firebase: root.NR_FIREBASE });
+})(typeof window !== 'undefined' ? window : globalThis);

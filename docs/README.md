@@ -17,11 +17,12 @@ There are two parts:
 - **An admin page** where results and competitor details are maintained. Admins sign in with Google.
 
 The admin's **RallyeSport** workspace separates events/results, season setup, eligibility
-and scoring checks. **Logic explorer** is the screen-shareable, read-only explanation of
-implemented NR, RS and shared processing paths, with conditional outcomes and source links.
-The code-only release candidate adds a **PDF exports** menu in the admin that exports
+and scoring checks. **Logic explorer** is a screen-shareable, read-only reference to
+archived NR, RS and shared processing paths, with conditional outcomes and source links;
+it does not document the v2 simple points profile.
+The v2 code release includes a **PDF exports** menu in the admin that exports
 published classifications only; see
-[the export instructions](data-entry-guide.md#classification-pdf-export-code-only-release-candidate).
+[the export instructions](data-entry-guide.md#classification-pdf-export).
 The **Entries received** extension displays independently maintained RS
 entries inside the shared Classification tab before a result exists, then retains
 them separately after results. Its empty-entry code release is deployed;
@@ -37,8 +38,16 @@ entry for that confirmation and the now-required paired data/code rollback seque
 The coordinator also reported the separately authorized reviewed RS source class-order
 activation on 2026-11-12; see [recovery.md](recovery.md) for its boundaries and rollback.
 
-NR results come from official classifications, never from live timing. The pending
-code-only release also supports reviewed marshals' event-specific RS stage spreadsheets
+The v2 public entry and the signed-in admin's **Open v2** provide a common workspace
+for supported NR and RS preparation, timing, results, class assignments and simple
+configurable points. Existing published seasons retain their scoring until an explicit
+reviewed transition. The existing admin remains available for unsupported tasks and
+the final **Review & publish** step. Start with the
+[v2 workflow](data-entry-guide.md#v2-admin-workflow) and
+[release/recovery boundaries](recovery.md#v2-interface-and-data-compatibility).
+
+NR results come from official classifications, never from live timing. The v2
+code release also supports reviewed marshals' event-specific RS stage spreadsheets
 as explicitly provisional results; see [the intake contract](data-model.md#rs-raw-timing-contract-local-code-only).
 NR standings, points and stage graphs are calculated in the visitor's browser from raw
 NR results each time a page loads; NR does not store derived scoring snapshots.
@@ -57,9 +66,9 @@ the published RS data and never feed NR standings or statistics.
 
 ## The five rules the system is built on
 
-1. **Official classifications only.** Never use live timing.
+1. **Recorded classifications, not live timing.** Preserve supplied source facts and distinguish manual entry from an official source.
 2. **Store what's printed.** Times, penalties and positions are kept exactly as printed. Corrections are made through overrides, never by editing printed values.
-3. **Keep scoring models separate.** NR points, standings and graphs are calculated from raw NR results in the visitor's browser. Published RallyeSport scoring snapshots are stored with RS data; they do not affect NR results, points or statistics.
+3. **Keep competitions and historical outcomes separate.** The shared `simple-v1` points calculator can be configured independently for NR and RS. Archived policies remain unchanged until explicitly reviewed and transitioned. NR is derived in the browser; RS scoring snapshots are published with RS data and never feed NR statistics.
 4. **Every override explains itself.** Each override carries a reason. Detailed RS review provenance stays in admin records; public views use concise scoring labels and source notes, not repeated reviewer commentary. `node tools/report.js <year> <backup.json>` lists the recorded decisions.
 5. **Every publication is reviewed and kept.** Each publish records who/when and document before/after. Undo stages earlier versions, not a full project/photograph restore. Admin-list and owner/provider changes are outside this flow.
 

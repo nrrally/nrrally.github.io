@@ -171,7 +171,11 @@ test('coordinated entry-aware scripts have a shared cache-busting version', () =
   assert.equal(E.entryContractVersion, 2); assert.equal(AI.entryContractVersion, E.entryContractVersion);
   const repo = path.resolve(__dirname, '..', '..');
   const versions = [];
-  for (const [file, assets] of [['index.html', ['engine', 'site']], [path.join('admin', 'index.html'), ['engine', 'ai-import', 'admin']]]) {
+  for (const [file, assets] of [
+    ['index.html', ['engine', 'public-v2/public-main']],
+    ['legacy.html', ['engine', 'site']],
+    [path.join('admin', 'index.html'), ['engine', 'ai-import', 'admin']]
+  ]) {
     const html = fs.readFileSync(path.join(repo, file), 'utf8');
     for (const asset of assets) {
       const match = html.match(new RegExp('/' + asset + '\\.js\\?v=([^"]+)"'));

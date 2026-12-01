@@ -11,6 +11,36 @@ Before **every push**, update affected documentation and recovery/release record
 Older chat checkpoints are provenance, not current configuration or authorization.
 No code task by itself permits a live export, direct write, push or deployment.
 
+## V2 interface and data compatibility
+
+The v2 public root and the authenticated **Open v2** frame use the existing
+Firestore documents, admin sign-in and atomic **Review & publish** flow; there is
+no new production server or provider ruleset. `legacy.html` offers the classic
+public renderer, not an independent data rollback. The current release ledger
+is authoritative for deployment state; older candidate records below are
+historical context.
+
+The private `docs/v2_preparation` document and newer timing/provenance, calendar
+and class/points fields are part of the working data and protected History.
+After such data is saved or published, older validators may reject it or fail to
+preserve it. Do not roll back code alone: retain compatible code, or separately
+authorize and review an atomic coordinated restore of working/public data,
+revision and attributed History from protected before-images. Retire all old
+admin tabs before using a new release. Existing tabs do not upgrade themselves.
+Opening or editing an existing later NR-only season does not create an RS record.
+Stale later-season AI-import reviews remain in the protected working data and
+produce warnings; they do not approve scoring, which stays unavailable unless
+a supported policy or an independently reviewed simple profile is configured.
+
+Before any authorized production operation, obtain a fresh protected backup of
+the relevant working/public documents, revision, History, photos and other
+required recovery artifacts using the private operating runbook. The app backup
+is not a full provider or point-in-time recovery package. Backup before staging
+a photo replacement/removal: History identifies the change but does not keep
+the previous image bytes. Unfinished v2 frame inputs are not in backups.
+Git cannot restore private data, Firebase Auth, admin lists, DNS or provider
+configuration.
+
 The [local rally results loader candidate](releases.md#rally-results-loader-local-code-only-candidate)
 has no data recovery requirements. Revert the candidate code together with its coordinated
 public shell asset versions if rollback is needed.

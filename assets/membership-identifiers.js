@@ -93,6 +93,27 @@
     delete next.people[sourceId];
     return next;
   }
+  function updateNumbers(doc, peopleDoc, personId, msaNumber, rsNumbers) {
+    if (!peopleDoc || !Array.isArray(peopleDoc.people) ||
+        peopleDoc.people.filter(function (person) { return person.id === personId; }).length !== 1 ||
+        typeof msaNumber !== 'string' || msaNumber !== msaNumber.trim() ||
+        !Array.isArray(rsNumbers) || rsNumbers.some(function (value) {
+          return typeof value !== 'string' || value !== value.trim() || !isNumber(value);
+        }) || msaNumber && !isNumber(msaNumber))
+      throw new Error('Choose a competitor and enter private numbers as digits.');
+    var beforeIssues = validateNumbersDoc(doc, peopleDoc);
+    if (beforeIssues.length) throw new Error(beforeIssues[0]);
+    var next = clone(doc || emptyNumbers()), record = {};
+    if (msaNumber) record.msaNumber = msaNumber;
+    if (rsNumbers.length) record.rsNumbers = rsNumbers.slice();
+    if (hasValues(record)) Object.defineProperty(next.people, personId, {
+      value: record, enumerable: true, configurable: true, writable: true
+    });
+    else delete next.people[personId];
+    var issues = validateNumbersDoc(next, peopleDoc);
+    if (issues.length) throw new Error(issues[0]);
+    return !doc && !Object.keys(next.people).length ? null : next;
+  }
   function publicPeople(doc) {
     return { people: (doc.people || []).map(function (person) {
       return { id: person.id, name: person.name, aliases: person.aliases || [], bio: person.bio || '',
@@ -132,6 +153,6 @@
   }
   return { version: 1, numbersFormat: FORMAT, emptyNumbers: emptyNumbers, validateNumbersDoc: validateNumbersDoc,
     preservePrivateFields: preservePrivateFields, undoPrivateFields: undoPrivateFields,
-    mergeProfileIdentifiers: mergeProfileIdentifiers, publicPeople: publicPeople,
+    mergeProfileIdentifiers: mergeProfileIdentifiers, updateNumbers: updateNumbers, publicPeople: publicPeople,
     projectionMatches: projectionMatches, exportRows: exportRows };
 }));

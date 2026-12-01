@@ -58,7 +58,7 @@ async function main() {
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const base = 'http://127.0.0.1:' + server.address().port;
-  const browser = await chromium.launch();
+  const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_EXECUTABLE_PATH });
   try {
     const ctx = await browser.newContext({ acceptDownloads: true, viewport: { width: 1360, height: 950 } });
     await ctx.addInitScript(`window.NR_TEST_AUTH = {
@@ -83,7 +83,7 @@ async function main() {
     page.on('pageerror', e => pageErrors.push(e.message));
     let refuseEntryLoss = false, entryLossPrompts = 0;
     page.on('dialog', d => {
-      if (d.message().includes('removes saved entry-list evidence')) { entryLossPrompts++; return refuseEntryLoss ? d.dismiss() : d.accept(); }
+      if (/removes saved entry-list.*evidence/.test(d.message())) { entryLossPrompts++; return refuseEntryLoss ? d.dismiss() : d.accept(); }
       return d.accept();
     });
     const go = async hash => { await page.evaluate(h => location.hash = h, hash); await page.waitForTimeout(80); };
@@ -138,7 +138,9 @@ async function main() {
     // A changed target invalidates the preview and requires rechecking.
     await checked(); await go('#/season');
     await page.getByText('Minimum starts to be eligible', { exact: true }).locator('..').locator('input').fill('2');
-    await go('#/publish'); assert.equal(await page.isDisabled('#pubGo'), true);
+    await go('#/publish'); assert.equal(await page.isDisabled('#pubGo'), false);
+    await page.getByText('Show checks', { exact: true }).click();
+    await page.getByText(/AI-imported rules\/settings changed or are unapproved/).waitFor();
     await go('#/ai-import'); await page.click('#aiStage'); assert.ok((await page.innerText('#toasts')).includes('draft changed'));
     await page.click('#aiRecheck'); await checked(); await page.click('#aiStage');
     await page.waitForSelector('.adm-main h1');
@@ -292,7 +294,6 @@ async function main() {
     set('config/revision', { n: { integerValue: '99' } });
     const beforeRebase = commits;
     await page.click('#pubGo'); await page.waitForTimeout(250);
-    assert.ok((await page.innerText('#toasts')).includes('rules/settings changed'));
     assert.ok((await page.innerText('#toasts')).includes('unknown field points'));
     assert.equal(commits, beforeRebase);
     assert.equal(json('public/season_2027').rounds.R1.entries[0].vehicle, 'Test car');
@@ -300,8 +301,9 @@ async function main() {
     delete remoteSeason.entryLists[0].entries[0].points; remoteSeason.minStarts = 1;
     set('docs/season_2027', { json: { stringValue: JSON.stringify(remoteSeason) } });
     await page.click('#discardBtn'); await page.waitForTimeout(150);
-    await go('#/site');
-    await page.getByText('Tagline', { exact: true }).locator('..').locator('input').fill('Identity rebase draft');
+    await page.selectOption('#yearSel', '2026');
+    await go('#/season');
+    await page.getByText('Championship name', { exact: true }).locator('..').locator('input').fill('Identity rebase draft');
     await go('#/publish'); assert.equal(await page.isDisabled('#pubGo'), false);
     const remoteEntry = json('docs/season_2027'); remoteEntry.entryLists[0].entries[0].driver = 'Aleks Test';
     const remoteResult = json('docs/round_2027_R1'); remoteResult.entries[0].driver = 'Aleks Test';
@@ -317,6 +319,7 @@ async function main() {
     assert.equal(json('docs/people').people.length, 2);
     assert.ok(json('docs/people').people.find(p => p.id === 'alex-test').aliases.includes('Aleks Test'));
     const beforeLegacy = commits;
+    await page.selectOption('#yearSel', '2027');
     await go('#/results/R1'); await page.locator('tr[data-row="0"] input.wn').nth(1).fill('Drew Legacy Result');
     await go('#/publish'); assert.equal(await page.isDisabled('#pubGo'), false);
     assert.ok((await page.innerText('main')).includes('Also adding 1 new competitor'));

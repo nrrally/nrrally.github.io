@@ -2,6 +2,7 @@
 (function (root) {
   'use strict';
   var P = typeof module !== 'undefined' && module.exports ? require('./public-model.js') : root.NRPublicModel;
+  var E = typeof module !== 'undefined' && module.exports ? require('./engine.js') : root.NREngine;
   function esc(value) {
     return String(value == null ? '' : value).replace(/[&<>"']/g, function (c) {
       return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
@@ -9,6 +10,27 @@
   }
   function link(href, text, cls) {
     return '<a href="' + esc(href) + '"' + (cls ? ' class="' + cls + '"' : '') + '>' + text + '</a>';
+  }
+  function resultsExplorer(calendar, mode) {
+    var rounds = [];
+    calendar.events.forEach(function (event) {
+      event.rounds.forEach(function (round) {
+        if (round.published && round.classificationHref && round.href) rounds.push(round);
+      });
+    });
+    if (!rounds.length) return '';
+    return '<section class="card public-explorer" aria-labelledby="publicExplorerTitle">' +
+      '<h2 id="publicExplorerTitle">Explore results</h2>' +
+      '<p class="small muted">Choose a published ' + (mode === 'rs' ? 'RallyeSport event' : 'Northern Regions round') +
+      ' in the selected season. Use the controls above to change competition or year.</p>' +
+      '<label for="publicExplorerRound">Event / round</label><select id="publicExplorerRound">' +
+      '<option value="">Choose an event or round</option>' +
+      rounds.map(function (round, index) {
+        return '<option value="' + index + '" data-classification="' + esc(round.classificationHref) +
+          '" data-graph="' + esc(round.href) + '">' + esc(round.label + ' · ' + round.event + ' · ' + round.state) + '</option>';
+      }).join('') + '</select><div class="public-explorer-actions" hidden>' +
+      '<a class="btn primary" data-explorer-classification href="#">Classification</a>' +
+      '<a class="btn" data-explorer-graph href="#">Stage graph</a></div></section>';
   }
   function person(row) { return link(row.href, esc(row.name)); }
   function classes(row) {
@@ -32,11 +54,12 @@
       (row.classPosClass ? ' <span class="small muted">(sheet: ' + esc(row.classPosClass) + ')</span>' : '') +
       '</span>' : value(row.classPos);
   }
-  function classPositionNote(id, resolved, rawTiming) {
+  function classPositionNote(id, resolved, rawTiming, draft) {
     return '<p class="small muted" id="' + esc(id) +
-      '">' + (rawTiming ? '* Calculated event class positions are separate from championship ranks. Marshals timing positions use stage sums plus penalties, checked against Final Time.' :
+      '">' + (draft ? '* Calculated local class positions are separate from championship ranks and are not official.' :
+        rawTiming ? '* Calculated event class positions are separate from championship ranks. Original timing is checked against Final Time; corrections are recalculated from stage times plus penalties.' :
         '* Calculated from the reviewed source classification’s overall order within its printed class; not a championship scoring rank.') +
-      (resolved ? '' : ' For unresolved classifications, source finality and technical-check notices still apply.') + '</p>';
+      (resolved || draft ? '' : ' For unresolved classifications, source finality and technical-check notices still apply.') + '</p>';
   }
   function homePerson(row) {
     return '<a href="' + esc(row.href) + '"' +
@@ -87,7 +110,7 @@
       }).join('; ') : 'unavailable.') + '</p>';
     return html + '</div>';
   }
-  function home(model, calendarHtml) {
+  function home(model, calendarHtml, explorerHtml) {
     var counts = model.counts, hasResults = model.hasResults;
     var status = !model.scoring.available ? 'Points unavailable' : model.scoring.provisional ? 'Provisional points' : 'Championship points';
     function stat(number, label) { return '<div class="hero-stat"><b>' + value(number) + '</b><span>' + label + '</span></div>'; }
@@ -99,7 +122,7 @@
       '</div><div class="hero-actions">' +
       link(model.latestHref || model.links.calendar, model.latestHref ? 'Open the latest stage graph' : 'See the calendar', 'btn primary') +
       link(model.latestHref ? model.links.standings : model.links.info, model.latestHref ? 'Championship standings' : 'Regulations &amp; info', 'btn ghost-dark') +
-      link(model.links.guide, 'Getting started in NR Rally', 'btn ghost-dark') + '</div></section>';
+      link(model.links.guide, 'Getting started in NR Rally', 'btn ghost-dark') + '</div></section>' + (explorerHtml || '');
     html += '<div class="section home-status"><p class="small muted home-note" role="status"><b>' + status + '.</b> ' +
       esc(model.scoring.basis) + ' ' + link(model.links.standings, 'Standings &amp; scoring notes →') + '</p>' +
       '<details class="notes home-scoring-notes"><summary>Scoring notes</summary><div><p>' + esc(model.scoring.reason || status + '.') +
@@ -293,6 +316,43 @@
         }).join(' ') : '') + '</p>';
       }).join('') + '</div></details></div>' + standingsTable(display) };
   }
+  function rallyeSportTables(model) {
+    var rs = model.rallyesport, scoring = rs.scoring;
+    var tables = scoring.status === 'ready' ? scoring.standings : scoring.provisionalStandings;
+    var minimum = P.rsStarterMinimumNote(scoring, model.year);
+    var html = '<div class="page-head"><div><p class="eyebrow">' + model.year +
+      ' · RallyeSport</p><h1>RallyeSport tables</h1></div></div>' +
+      '<p class="small muted">' + (scoring.status === 'ready' ? 'RS championship points.' :
+       tables ? 'Provisional RS points · scored rounds only.' : 'RS points unavailable. ' + esc(scoring.reason || '')) + '</p>' +
+      '<details class="notes rs-scoring-notes"><summary>Scoring notes</summary><div><p>' + esc(scoring.reason || '') + '</p>' +
+      (minimum ? '<p class="small">' + esc(minimum) + '</p>' : '') +
+      (scoring.provisionalStandings && scoring.status !== 'ready' ?
+       '<p>Provisional cumulative points: ready events only; blocked events are excluded, not scored as zero.</p>' : '') +
+      ((scoring.excludedProvisionalEvents || []).length ? '<p class="small">Not scored: ' +
+       scoring.excludedProvisionalEvents.map(function (row) {
+         var event = (rs.events || []).filter(function (item) { return item.id === row.eventId; })[0];
+         return esc(event ? event.name : row.eventId) + ' — ' + esc(row.reason);
+       }).join('; ') + '</p>' : '') + '</div></details>';
+    function table(title, cls, role) {
+      return '<div class="section"><div class="section-head"><h2>' + esc(title) + '</h2></div>' +
+       standingsTable(P.standings(model, 'rs', role, { 'class': cls })) + '</div>';
+    }
+    if (tables) {
+      var prefix = scoring.status === 'ready' ? '' : 'Provisional · ';
+      html += table(prefix + 'Overall drivers', '', 'driver') +
+       table(prefix + 'Overall co-drivers', '', 'codriver');
+      ['RS2', 'RS4'].forEach(function (cls) {
+       html += table(prefix + cls + ' drivers', cls, 'driver') +
+         table(prefix + cls + ' co-drivers', cls, 'codriver');
+      });
+      if (!E.rallyeSportEntryPolicy(rs))
+       html += '<p class="small muted rs-eligibility-note">* RS0 · Non-Scoring; no championship points or rank.</p>';
+    } else html += '<div class="card empty"><b>Championship totals are not available.</b><p>' +
+      esc(scoring.reason || 'Scoring rules are unconfigured.') + ' Event classifications remain available below.</p></div>';
+    html += '<div class="section"><div class="section-head"><h2>Event classifications</h2></div>' +
+      calendar(P.calendar(model, 'rs'), Date.now()) + '</div>';
+    return { title: model.year + ' RallyeSport tables', html: html };
+  }
   function resultPerson(row) { return row.href ? person(row) : esc(row.name); }
   function nationalContext(context, name) {
     if (!context || !context.length) return '';
@@ -307,12 +367,13 @@
     return '<span class="pos' + (stopped || position == null ? ' dnf' : position <= 3 ? ' p' + position : '') + '">' +
       (stopped ? esc(status) : value(position)) + '</span>';
   }
-  function resultPoints(points) {
+  function resultPoints(points, draft) {
     var driver = points.filter(function (item) { return item.role === 'driver'; })[0];
     var codriver = points.filter(function (item) { return item.role === 'codriver'; })[0];
     if (driver && codriver && typeof driver.points === 'number' && driver.points === codriver.points &&
       !driver.detailHelp && !codriver.detailHelp)
-      return '<span class="result-points-equal" aria-label="Driver and co-driver each scored ' +
+      return '<span class="result-points-equal" aria-label="Driver and co-driver each ' +
+        (draft ? 'have draft points of ' : 'scored ') +
         esc(driver.points) + ' championship points"><b aria-hidden="true">' + value(driver.points) + '</b></span>';
     return points.map(function (item) {
       return '<span aria-label="' + (item.role === 'driver' ? 'Driver' : 'Co-driver') + ' points">' +
@@ -349,7 +410,7 @@
     if (display.published === false && display.receivedEntries !== undefined) return receivedEntries(display, false, now);
     return '<div class="table-wrap result-classification rs-classification" role="region" aria-label="Classification table" tabindex="0">' +
       '<table class="data compact"><caption class="sr-only">' + (display.calculatedFromTiming ? 'Calculated classification' : 'Source classification') + ' and independently credited championship points</caption><thead><tr>' +
-      ['Pos', 'No.', 'Crew', 'Class', 'Car', 'Stages', 'Penalty', display.calculatedFromTiming ? 'Calculated total' : 'Official total', 'Diff 1st', 'Diff prev', 'Class pos', 'Championship pts']
+      ['Pos', 'No.', 'Crew', 'Class', 'Car', 'Stages', 'Penalty', display.calculatedFromTiming ? 'Calculated total' : 'Official total', 'Diff 1st', 'Diff prev', 'Class pos', display.published === false ? 'Draft pts' : 'Championship pts']
         .map(function (label, i) { return '<th scope="col"' + ([2, 3, 4].indexOf(i) < 0 ? ' class="num"' : '') + '>' + label + '</th>'; }).join('') +
       '</tr></thead><tbody>' + display.rows.map(function (row) {
         function role(person, key) {
@@ -364,6 +425,10 @@
           '</td><td class="num result-car rs-result-car"><span class="carno-lg">' + esc(row.car) + '</span></td>' +
           '<td class="result-crew rs-result-crew"><div class="crew">' + role(row.driver, 'driver') + role(row.codriver, 'codriver') +
           (row.credit ? '<span class="co">' + esc(row.credit) + '</span>' : '') +
+          (display.published === false && row.notes && row.notes.length ?
+            '<details><summary>Historical source notes</summary><ul>' + row.notes.map(function (note) {
+              return '<li>' + esc(note) + '</li>';
+            }).join('') + '</ul></details>' : '') +
           '<span class="small muted">' + (display.calculatedFromTiming ? 'Recorded finish: ' : 'Official finish: ') + '<span class="result-finish rs-result-finish">' + esc(row.status) +
           '</span></span></div></td><td class="result-class rs-result-class" data-label="Class">' + classes({ classes: row.cls ? [row.cls] : [] }) +
           (row.classNote ? '<span class="small muted result-printed-class">' + esc(row.classNote) + '</span>' : '') +
@@ -374,17 +439,20 @@
             '<span class="result-stagecount-source">NR: ' + value(row.linkedNrStages) + '</span></td>' :
             '<td class="num result-stagecount" data-label="Stages">' + value(row.stages) + '</td>') +
           '<td class="num mono result-penalty" data-label="Penalty">' + esc(row.penalty) + '</td>' +
-          '<td class="num mono result-total rs-result-total" data-label="' + (display.calculatedFromTiming ? 'Calculated total' : 'Official total') + '"><b>' + esc(row.total) + '</b></td>' +
+          '<td class="num mono result-total rs-result-total" data-label="' + (row.totalSourceOnly ? 'Archived source total, not calculated' : display.calculatedFromTiming ? 'Calculated total' : 'Official total') + '"><b>' + esc(row.total) + '</b>' +
+          (row.totalSourceOnly ? '<small>Archived source total, not calculated</small>' : '') + '</td>' +
           '<td class="num mono result-gap" data-label="Diff 1st">' + esc(row.gap) + '</td>' +
           '<td class="num mono result-previous" data-label="Diff prev">' + esc(row.previousGap) + '</td>' +
           '<td class="num result-classpos" data-label="Class pos">' + classPosition(row, 'result-class-position-note') + '</td>' +
-          '<td class="num result-points rs-result-points" data-label="Championship pts">' + resultPoints(row.points) + '</td></tr>';
+          '<td class="num result-points rs-result-points" data-label="' + (display.published === false ? 'Draft pts' : 'Championship pts') + '">' + resultPoints(row.points, display.published === false) + '</td></tr>';
       }).join('') + '</tbody></table></div>' +
-      (display.rows.some(function (row) { return row.classPosCalculated; }) ? classPositionNote('result-class-position-note', display.currentFinalityConfirmed, display.calculatedFromTiming) : '') +
+      (display.rows.some(function (row) { return row.classPosCalculated; }) ? classPositionNote('result-class-position-note', display.currentFinalityConfirmed, display.calculatedFromTiming, display.published === false) : '') +
       '<p class="small muted">' + esc(display.scoringBasis) +
       (display.calculatedFromTiming ? ' Calculated event finish is separate from each person’s championship scoring.' :
         ' Official finish is separate from each person’s championship scoring.') + ' Missing times, stage counts and awards remain unavailable.</p>' +
-      (display.mode === 'rs' ? '<p class="small muted">RS counts are valid recorded times within this RS classification, not proof of starts or completions. NR is the broader source-printed count, shown only when the RS car and both crew profiles match one linked NR row exactly.</p>' : '') +
+      (display.mode === 'rs' ? '<p class="small muted">' + (display.published === false ?
+        'RS counts are recorded included-stage times, not proof of starts or completions. Linked NR source stage counts are unavailable in this draft.' :
+        'RS counts are valid recorded times within this RS classification, not proof of starts or completions. NR is the broader source-printed count, shown only when the RS car and both crew profiles match one linked NR row exactly.') + '</p>' : '') +
       (display.awards.length ? '<details class="notes result-scoring-order rs-scoring-order"><summary>Championship scoring order</summary>' +
       '<p class="small muted">' + esc(display.scoringBasis) + '</p><div class="table-wrap"><table class="data"><thead><tr>' +
       [display.calculatedFromTiming ? 'Calculated position' : 'Official position', 'Class scoring position', 'Competitor', 'Role', 'Car', 'Championship scoring', 'Championship points'].map(function (label) {
@@ -428,7 +496,8 @@
       (display.date ? '<span>' + esc(dateLabel(display.date)) + (display.dateSource !== 'event' ? ' · ' + esc(display.dateSource) : '') + '</span>' :
         display.published ? '<span>Date to be confirmed</span>' : '') +
       locationField(display, 'venue', 'Venue unavailable') + locationField(display, 'surface', 'Surface unavailable') +
-      '<span>' + display.roundCount + ' listed championship rounds</span>' +
+      '<span>' + (display.roundCount == null ? 'Championship round count unavailable' :
+        display.roundCount + ' listed championship rounds') + '</span>' +
       '<span>' + (display.published ? display.stages.length + ' stage' + (display.stages.length === 1 ? '' : 's') +
         (display.stages.length ? ' (' + esc(display.stages[0]) + (display.stages.length > 1 ? '–' + esc(display.stages[display.stages.length - 1]) : '') + ')' : '') :
         'Stages unavailable') + '</span>' +
@@ -554,8 +623,9 @@
           row.roles.length ? row.roles.map(function (role) { return role === 'driver' ? 'Driver' : 'Co-driver'; }).join(' &amp; ') : 'Listed',
           classes(row) + '<div class="small muted">' + esc(row.status) + '</div>',
           standings, startValue(row.startsCount, row.startsCountLowerBound),
-          row.events + ' event' + (row.events === 1 ? '' : 's') + ' · ' + row.championshipEvents + ' championship round' +
-            (row.championshipEvents === 1 ? '' : 's'), esc(row.cars.join(', '))];
+          row.events + ' event' + (row.events === 1 ? '' : 's') + ' · ' +
+            (row.championshipEvents == null ? 'championship status unavailable' : row.championshipEvents + ' championship round' +
+              (row.championshipEvents === 1 ? '' : 's')), esc(row.cars.join(', '))];
         var names = ['identity', 'role', 'class', 'standings', 'starts', 'stats', 'cars'];
         return '<tr data-s="' + esc((row.name + ' ' + row.cars.join(' ')).toLowerCase()) + '">' +
           cells.map(function (cell, i) { return '<td class="directory-' + names[i] + ' rs-crew-' + names[i] +
@@ -569,14 +639,15 @@
       (display.note ? '<p class="small muted">' + esc(display.note) + '</p>' : '') };
   }
   function profile(display, header, charts) {
+    var draft = display.draft === true;
     var html = header + '<div class="kpis">' + display.stats.map(function (stat) {
       return '<div class="kpi"><b>' + (stat[0] === 'Starts' ? startValue(stat[1], display.startsLowerBound) : value(stat[1])) +
         '</b><span>' + esc(stat[0]) + '</span></div>';
     }).join('') + '</div><p class="small muted">' + esc(display.basis) + '</p>';
     display.seasons.forEach(function (season, index) {
       var row = season.row;
-      html += '<div class="section season-block"><div class="section-head"><h2>' + season.year + ' season</h2>' +
-        link(season.href, season.year + ' standings →', 'go') + '</div><div class="round-meta">' + classes(row) + '</div>';
+      html += '<div class="section season-block"><div class="section-head"><h2>' + esc(season.year) + ' season</h2>' +
+        link(season.href, draft ? 'Back to classification' : esc(season.year) + ' standings →', 'go') + '</div><div class="round-meta">' + classes(row) + '</div>';
       season.charts.forEach(function (chart, chartIndex) {
         var label = chart.role === 'driver' ? 'Driver' : 'Co-driver', standing = chart.standing;
         html += '<div class="round-meta"><span>' + label + ' standings: <b>' +
@@ -596,7 +667,7 @@
         }).join('') + '</div></details>';
       html += (row.apps.length ? '<div class="table-wrap profile-history" role="region" aria-label="Participation history" tabindex="0"><table class="data"><thead><tr>' +
         ['Round / event', 'Event', 'No.', 'Role', 'With', 'Vehicle', 'Class',
-          'Official position / finish', 'Class pos', 'Points', 'Graph'].map(function (label) {
+          draft ? 'Calculated position / status' : 'Official position / finish', 'Class pos', draft ? 'Draft points' : 'Points', 'Graph'].map(function (label) {
           return '<th scope="col">' + label + '</th>';
         }).join('') + '</tr></thead><tbody>' + row.apps.map(function (app) {
           return '<tr><td>' + link(app.href, esc(app.round)) + '</td><td>' + esc(app.event) +
@@ -606,16 +677,75 @@
             '</td><td>' + resultPerson({ name: app.partner || '—', href: app.partnerHref }) + '</td><td>' + esc(app.vehicle || 'Not recorded') +
             '</td><td>' + classes({ classes: app.cls ? [app.cls] : [] }) +
             '</td><td>' + value(app.pos) + ' · ' + esc(app.status) + '</td><td>' + classPosition(app, 'profile-class-position-note-' + index) + '</td><td>' +
-            (app.championship ? value(app.points) : 'Non-scoring event') + '</td><td>' +
+            (app.championship === null ? 'Scoring status unavailable' : app.championship ? value(app.points) : 'Non-scoring event') + '</td><td>' +
             (app.graphHref ? link(app.graphHref, 'Graph →', 'go') : '—') + '</td></tr>';
         }).join('') + '</tbody></table></div>' +
         (row.apps.some(function (app) { return app.classPosCalculated; }) ? classPositionNote('profile-class-position-note-' + index,
           row.apps.filter(function (app) { return app.classPosCalculated; }).every(function (app) { return app.currentFinalityConfirmed; }),
-          row.apps.some(function (app) { return app.calculatedFromTiming; })) : '') : '') + '</div>';
+          row.apps.some(function (app) { return app.calculatedFromTiming; }), draft) : '') : '') + '</div>';
     });
-    if (!display.seasons.length) html += '<div class="card empty">No published history for this competitor.</div>';
+    if (!display.seasons.length) html += '<div class="card empty">' +
+      (draft ? 'No local history for this competitor in this competition and season.' : 'No published history for this competitor.') + '</div>';
     if (display.note) html += '<p class="small muted">' + esc(display.note) + '</p>';
     return { title: display.name, html: html };
+  }
+  function profileHeader(prof, name, role, years, photoB64) {
+    var initials = '<div class="avatar ph" aria-hidden="true" id="pPhotoPh">' +
+      esc(name.split(' ').map(function (w) { return w[0]; }).slice(0, 2).join('')) + '</div>', photo = initials;
+    if (prof && /^db:/.test(prof.photo || '')) {
+      if (photoB64) photo = '<img class="avatar" src="data:image/jpeg;base64,' + esc(photoB64) + '" alt="' + esc(name) + '">';
+    } else if (prof && /^(https?:|mailto:)/i.test(String(prof.photo || '').trim()) ||
+      prof && /^[\w./-]+$/.test(String(prof.photo || '').trim())) {
+      photo = '<img class="avatar" src="' + esc(String(prof.photo).trim()) + '" alt="' + esc(name) + '">';
+    }
+    var links = prof && prof.links ? Object.keys(prof.links).map(function (key) {
+      var url = String(prof.links[key] || '').trim();
+      return /^(https?:|mailto:)/i.test(url) || /^[\w./-]+$/.test(url) ?
+        '<a href="' + esc(url) + '" target="_blank" rel="noopener" class="chip-link">' + socialIcon(key) +
+          '<span>' + esc(socialLabel(key)) + '</span></a>' : '';
+    }).filter(Boolean).join('') : '';
+    return '<div class="profile-head">' + photo + '<div><p class="eyebrow">' + esc(role) +
+      (years.length ? ' · ' + esc(years.join(', ')) : '') + '</p><h1>' + esc(name) + '</h1>' +
+      (prof && prof.bio ? '<p class="bio">' + esc(prof.bio) + '</p>' : '') +
+      (links ? '<div class="chip-links">' + links + '</div>' : '') + '</div></div>';
+  }
+  function profilePointsSvg(model, row, W, classOnly) {
+    var rounds = model.rounds, evs = {}; model.events.forEach(function (e) { evs[e.id] = e; });
+    var H = 240, m = { l: 36, r: 10, t: 18, b: 42 }, iw = W - m.l - m.r, ih = H - m.t - m.b, n = Math.max(1, rounds.length);
+    function graphValue(value) {
+      if (value == null) return null;
+      if (!model.simpleScoring) return value;
+      var exact = E.parsePoints(value, { derived: true }), number = Number(exact.num) / Number(exact.den);
+      return Number.isFinite(number) ? number : null;
+    }
+    var top = model.simpleScoring ? Math.max(1, Math.max.apply(null, [0].concat(Object.keys(row.rounds).map(function (id) {
+      return graphValue(row.rounds[id].pts) || 0;
+    })))) : classOnly ? Math.max(20, Math.ceil(Math.max.apply(null, [0].concat(Object.keys(row.rounds).map(function (id) {
+      return row.rounds[id].pts;
+    }))) / 10) * 10) :
+      Math.max(10, Math.ceil(((model.pointsScale.overall[0] || 0) + (model.pointsScale.cls[0] || 0)) / 10) * 10);
+    var x = function (i) { return m.l + (i + 0.5) * (iw / n); }, y = function (v) { return m.t + ih - (v / top) * ih; }, bw = Math.min(64, iw / n * 0.62);
+    var ticks = [];
+    if (model.simpleScoring) { for (var ti = 0; ti <= 5; ti++) ticks.push(top * ti / 5); }
+    else { for (var t = 0; t <= top; t += 10) ticks.push(t); }
+    var s = '<svg viewBox="0 0 ' + W + ' ' + H + '" width="' + W + '" height="' + H + '" role="img" aria-label="Points by round">';
+    s += '<g class="grid">' + ticks.map(function (t) { return '<line x1="' + m.l + '" x2="' + (W - m.r) + '" y1="' + y(t) + '" y2="' + y(t) + '"' + (t === 0 ? ' class="zero"' : '') + '/>'; }).join('') + '</g>';
+    s += '<g class="axis">' + ticks.map(function (t) { return '<text x="' + (m.l - 8) + '" y="' + (y(t) + 4) + '" text-anchor="end">' + t + '</text>'; }).join('') +
+      rounds.map(function (r, i) { var ev = evs[r.eventId] || {}; return '<text class="lbl" x="' + x(i) + '" y="' + (H - m.b + 18) + '" text-anchor="middle">R' + r.n + '</text>' + (W >= 620 ? '<text x="' + x(i) + '" y="' + (H - m.b + 34) + '" text-anchor="middle" style="font-size:11px">' + esc(ev.short || '') + '</text>' : ''); }).join('') + '</g>';
+    rounds.forEach(function (r, i) {
+      var v = row.rounds[r.id];
+      if (!v) { s += '<text x="' + x(i) + '" y="' + (y(0) - 8) + '" text-anchor="middle" fill="var(--muted)" style="font-size:12px">–</text>'; return; }
+      if (model.simpleScoring && (graphValue(v.o) === null || graphValue(v.pts) === null)) {
+        s += '<text x="' + x(i) + '" y="' + (y(0) - 8) + '" text-anchor="middle" fill="var(--muted)" style="font-size:12px">Held</text>'; return;
+      }
+      if (v.status === 'DNF') { s += '<text x="' + x(i) + '" y="' + (y(0) - 8) + '" text-anchor="middle" fill="var(--muted)" style="font-size:12px;font-weight:700">DNF</text>'; return; }
+      var y0 = y(0), yo = y(graphValue(v.o)), yt = y(graphValue(v.pts));
+      if (!classOnly) s += '<rect x="' + (x(i) - bw / 2) + '" y="' + yo + '" width="' + bw + '" height="' + (y0 - yo) + '" rx="3" fill="var(--ink-2)"><title>Overall: ' + v.o + '</title></rect>';
+      s += '<rect x="' + (x(i) - bw / 2) + '" y="' + yt + '" width="' + bw + '" height="' + (yo - yt) + '" rx="3" fill="var(--accent)"><title>' +
+        (classOnly ? 'Championship: ' : 'Class: ') + v.c + '</title></rect>';
+      s += '<text x="' + x(i) + '" y="' + (yt - 6) + '" text-anchor="middle" style="font-size:13px;font-weight:800;fill:var(--ink)">' + v.pts + '</text>';
+    });
+    return s + '</svg>';
   }
   function documents(rows) {
     return rows.length ? '<div class="doc-list">' + rows.map(function (doc) {
@@ -624,6 +754,33 @@
         esc([doc.date ? 'Dated ' + dateLabel(doc.date) : '', doc.note].filter(Boolean).join(' · ')) +
         '</span></span>' + sourceLinks([{ label: 'Open ↗', url: doc.url }]) + '</div>';
     }).join('') + '</div>' : '';
+  }
+  var SOCIAL = {
+    facebook: ['Facebook', '<path d="M14 8h3V4h-3c-2.8 0-4.5 1.8-4.5 4.6V11H7v4h2.5v9h4v-9h3l.5-4h-3.5V8.8c0-.5.3-.8.5-.8Z"/>'],
+    instagram: ['Instagram', '<rect x="3.5" y="3.5" width="17" height="17" rx="5" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="17.3" cy="6.7" r="1.3"/>'],
+    whatsapp: ['WhatsApp', '<path d="M12 3a9 9 0 0 0-7.8 13.5L3 21l4.6-1.2A9 9 0 1 0 12 3Zm0 2a7 7 0 1 1-3.6 13l-.3-.2-2.4.7.7-2.3-.2-.3A7 7 0 0 1 12 5Zm-2.6 3.3c-.2 0-.5 0-.7.3-.3.3-.9.9-.9 2.1s.9 2.4 1 2.6c.1.2 1.8 2.8 4.4 3.8 2.2.8 2.6.7 3.1.6.5-.1 1.5-.6 1.7-1.2.2-.6.2-1.1.2-1.2-.1-.1-.2-.2-.5-.3l-1.7-.8c-.2-.1-.4-.1-.6.1l-.8 1c-.1.2-.3.2-.5.1-.3-.1-1.1-.4-2-1.2-.8-.7-1.2-1.5-1.4-1.7-.1-.3 0-.4.1-.5l.4-.5.3-.5v-.5l-.8-1.9c-.2-.4-.4-.4-.6-.4Z"/>'],
+    youtube: ['YouTube', '<path d="M21.6 7.2a2.5 2.5 0 0 0-1.8-1.8C18.2 5 12 5 12 5s-6.2 0-7.8.4A2.5 2.5 0 0 0 2.4 7.2C2 8.8 2 12 2 12s0 3.2.4 4.8a2.5 2.5 0 0 0 1.8 1.8c1.6.4 7.8.4 7.8.4s6.2 0 7.8-.4a2.5 2.5 0 0 0 1.8-1.8c.4-1.6.4-4.8.4-4.8s0-3.2-.4-4.8ZM10 15V9l5.2 3L10 15Z"/>'],
+    tiktok: ['TikTok', '<path d="M16.5 3c.3 2.2 1.7 3.8 4 4v3.1c-1.5 0-2.8-.4-4-1.2v6.3a5.8 5.8 0 1 1-5.8-5.8l.8.1v3.2a2.6 2.6 0 1 0 1.9 2.5V3h3.1Z"/>'],
+    x: ['X', '<path d="M4 3h4.7l4 5.6L17.3 3H20l-6 7 6.6 11h-4.7l-4.3-6-5 6H4l6.3-7.6L4 3Z"/>'],
+    website: ['Website', '<circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2"/><path d="M3 12h18M12 3c2.5 2.6 3.7 5.6 3.7 9S14.5 18.4 12 21c-2.5-2.6-3.7-5.6-3.7-9S9.5 5.6 12 3Z" fill="none" stroke="currentColor" stroke-width="1.6"/>'],
+    email: ['Email', '<rect x="3" y="5" width="18" height="14" rx="2" fill="none" stroke="currentColor" stroke-width="2"/><path d="m4 7 8 6 8-6" fill="none" stroke="currentColor" stroke-width="2"/>']
+  };
+  function socialIcon(k) { var s = SOCIAL[k] || SOCIAL.website; return '<svg class="soc-ico" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">' + s[1] + '</svg>'; }
+  function socialLabel(k) { return (SOCIAL[k] || [k.charAt(0).toUpperCase() + k.slice(1)])[0]; }
+  function siteChannels(site) {
+    site = site || {};
+    var contact = site.contact || {};
+    return '<div class="grid social-grid">' + (site.social || []).map(function (row) {
+      var url = String(row.url || '').trim();
+      if (!/^(https?:|mailto:)/i.test(url) && !/^[\w./-]+$/.test(url)) url = '';
+      var inner = '<span class="soc-badge ' + esc(row.network) + '">' + socialIcon(row.network) +
+        '</span><span class="soc-text"><b>' + esc(row.label || socialLabel(row.network)) + '</b><span>' +
+        esc(url ? row.handle || url : 'Coming soon') + '</span></span>';
+      return url ? '<a class="card social-card" href="' + esc(url) + '" target="_blank" rel="noopener">' + inner + '</a>' :
+        '<div class="card social-card off" aria-disabled="true">' + inner + '</div>';
+    }).join('') + '</div><div class="card"><h3>Contact</h3><p>' + esc(contact.note || '') + '</p>' +
+      (contact.email ? '<a class="btn" href="mailto:' + esc(contact.email) + '">' + socialIcon('email') +
+        esc(contact.email) + '</a>' : '') + '</div>';
   }
   function information(display, channels) {
     return { title: 'Info', html: '<div class="page-head"><div><p class="eyebrow">' + display.year +
@@ -668,8 +825,11 @@
     }).join('') + '</ul>' : '') + '</div>';
     return { title: 'Sources & data notes', html: html };
   }
-  var api = { home: home, champCard: champCard, standings: standings, standingsTable: standingsTable,
-    directory: directory, profile: profile, information: information, sources: sources,
+  var api = { home: home, resultsExplorer: resultsExplorer, champCard: champCard, standings: standings, standingsTable: standingsTable,
+    rallyeSportTables: rallyeSportTables,
+    directory: directory, profile: profile, profileHeader: profileHeader, profilePointsSvg: profilePointsSvg,
+    information: information, sources: sources,
+    socialIcon: socialIcon, socialLabel: socialLabel, siteChannels: siteChannels,
     resultShell: resultShell, resultClassification: resultClassification, resultNotes: resultNotes,
     graphControls: graphControls, graphPanel: graphPanel, stageTable: stageTable,
     sourceLinks: sourceLinks, calendar: calendar,

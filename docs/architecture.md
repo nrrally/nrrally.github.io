@@ -26,12 +26,33 @@ Hosting and data use two providers, with optional public analytics and no applic
 
 ## Parts
 
+### V2 interface and shared scoring
+
+The root `index.html` loads the static v2 public entry and the existing public
+Firestore documents through `assets/published-data.js`. It uses the shared public
+model/components and graph code; `legacy.html` retains the classic public renderer
+and route as a fallback. Neither entry reads admin working data or requires a server.
+The database-independent guide retains its explicit reference edition.
+
+The authenticated existing admin hosts `assets/admin-v2/admin.html` through
+`nrrally-v2-host-27`. Its frame has no provider connection: reviewed changes are
+reconstructed and staged in the host, then the existing **Review & publish**
+performs the guarded working/public/revision/History transaction. The new
+`v2-app/` directory contains the browser source and build manifest; the checked-in
+`assets/admin-v2/` and `assets/public-v2/` are the deployable builds.
+
+The shared engine's `simple-v1` points calculator supports separately configured
+NR and RS class and overall scales. Existing NR browser-derived scores and RS
+published snapshots remain isolated; legacy scoring remains active until a
+reviewed policy transition. See [scoring-rules.md](scoring-rules.md#v2-simple-points)
+and [data-model.md](data-model.md#v2-working-and-published-data).
+
 The public NR/RS presentation shares one SPA shell. Home, calendar/round/winner
 overviews, cumulative standings, results, Crews, profiles, Sources and Info now use
 explicit read-only competition adapters and shared presentation.
 The [display consolidation assessment and phase record](display-consolidation-plan.md)
 maps those paths, contracts and migration boundaries. Phases 1-6 were released;
-independent scoring/projection models and colour tokens remain.
+competition-specific projections, archived policies and colour tokens remain.
 
 The pre-event extension adds optional `rallyesport.entryLists`, validated
 independently from NR entries, with an explicit public projection. The public
@@ -44,14 +65,14 @@ delivery or a new registration service.
 
 | Part | Files | What it does |
 |---|---|---|
-| Engine | `assets/engine.js` | Pure functions shared by the site, admin and Node tools: NR and independent RS models/scoring, reviewed stage-time snapshot copying, RS graph progressions, checks, and existing importers. No browser or network code. See [data-entry-guide.md](data-entry-guide.md). |
-| Public site | `index.html`, `assets/site.js`, `assets/styles.css`, `assets/display-context.js` | A single-page app. Reads `public/site`, `public/people` and `public/season_<year>` through the Firestore REST API, then calls `NREngine.buildSeason`. A shared NR/RS preference selects independent views and graph axes, never mixed series. |
+| Engine | `assets/engine.js` | Pure shared calculation, including configurable simple points and archived NR/RS policies, timing, graphs, checks and importers. No browser or network code. See [data-entry-guide.md](data-entry-guide.md). |
+| Public site | `index.html`, `assets/public-v2/`, `assets/published-data.js`, `assets/styles.css`, `assets/display-context.js` | A static single-page app reading only `public/site`, `public/people` and `public/season_<year>` through Firestore REST. A shared NR/RS preference selects independent views and graph axes, never mixed series. `legacy.html` and `assets/site.js` retain the classic renderer. |
 | Public display facts | `assets/public-model.js` | Pure NR/RS Home, calendar, standings, result/graph, directory, cross-season profile, Sources and Info adapters. Explicit availability, printed/credited identities and roles, ranks/totals, independent awards, role-round starts, role/car appearances, entry coverage and source ownership remain separate facts. Profiles take explicit loaded models, never temporarily switch global seasons. Graph progressions delegate to the unchanged engine. No DOM, sporting recomputation or provider access. |
 | Shared public presentation | `assets/public-components.js` | One component family for every normal NR/RS public route: Home, calendar/winners, standings, result shell/classification/graph controls/stages, Crews, profiles, Sources and Info. Shared fields, wording and responsive/focus policy; data determines availability, source disclosures and award components, not another league renderer. SVG drawing, photos, head-to-head and mounted interactions remain shared in `site.js`. Existing colours stay distinct. The legacy RS aggregate landing retains its compatibility composition of six shared tables/calendar and RS-specific explanatory facts, not a second current page system. |
 | Getting started | `assets/getting-started.js` | Bundled original guide, independent of results/database state. Maintainer edition metadata and dated sources support annual review separately from season cutover; no edition badge is rendered. |
 | Active-rally notice | `assets/rally-notice.js`, `assets/rally-notice.css`, `disclaimer.html` | Reads only `public/site`; shares that initial promise with the results app. Native full-page yellow modal, followed by a sticky compact reminder after bypass. Not loaded by the admin. |
 | Optional analytics & privacy | `assets/analytics.js`, `privacy.html` | Shares the public site settings promise, validates GA4 settings and sends manual sanitized pageviews after rendering. Dedicated static privacy notice and persistent browser opt-out; never loaded by admin. |
-| Admin | `admin/index.html`, `assets/admin.js`, `assets/admin.css` | Google sign-in, an in-memory editable copy of the data, checks, points preview, publishing, history and undo, backups and the admin list. |
+| Admin | `admin/index.html`, `assets/admin.js`, `assets/admin.css`, `assets/admin-v2/` | Google sign-in, existing in-memory working copy and v2 frame, checks, points preview, publishing, History and undo, backups and the admin list. |
 | Classification PDF (release candidate) | `assets/classification-pdf.js`, `admin/classification-pdf-frame.html`, `assets/vendor/`, `assets/rallyesport-logo.png` | Approved-admin-only download of a fresh published NR/RS classification, never working drafts; authorized 2026 private-number inclusion, no write or scoring calculation. |
 | Admin logic explorer | `assets/admin-logic.js`, `assets/admin-logic.css` | Admin-only entry point for a bundled, read-only NR/RS/shared decision catalogue. Conditional flows and revision-pinned code/docs evidence; no dataset evaluation, rules configuration or provider access. Static source is public. |
 | AI preparation | `assets/ai-import.js` | Pure versioned contract/prompt generation, strict parsing, capability/evidence checks, identity assessment and scoped change planning. Shared by admin and Node tests/tools; no network or provider SDK. |
@@ -89,8 +110,8 @@ New RS pre-event gates additionally mark `current:true` and link the served runt
 asset, explicitly distinguished from the older immutable audit baseline. Evidence
 links otherwise remain immutable GitHub blobs pinned to `3f85896da1bd6336227895976a68fdc3babfb62a`,
 the audited pre-change runtime; current admin line numbers will differ after layout work.
-The scorer is unchanged from that revision; later display-only changes are documented
-separately. This catalogue is not
+The catalogue predates `simple-v1` and does not determine which policy a season uses.
+This catalogue is not
 generated from executable branches: when processing changes, re-audit affected topics,
 outcomes, links and related paths, then advance the baseline after the supporting code
 exists in an inspectable commit. Do not silently link moving `main` or reinterpret old rules.

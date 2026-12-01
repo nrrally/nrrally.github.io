@@ -12,6 +12,7 @@ const code = fs.readFileSync(path.join(root, 'assets', 'site.js'), 'utf8');
 function harness(now = '2027-03-01T10:00:00Z') {
   class Clock extends Date { static now() { return Date.parse(now); } }
   const window = { NREngine: E, NRPublicModel: require('../../assets/public-model.js'),
+    NRPublishedData: require('../../assets/published-data.js'),
     NRPublicComponents: require('../../assets/public-components.js'),
     NR_FIREBASE: {}, NRGettingStarted: { edition: { year: 2026 } }, addEventListener() {} };
   const context = {
@@ -26,6 +27,7 @@ function harness(now = '2027-03-01T10:00:00Z') {
       rsPersonRoundPoints, pointsSvg };
     })();`;
   vm.runInNewContext(fs.readFileSync(path.join(root, 'assets', 'display-context.js'), 'utf8'), context);
+  vm.runInNewContext(fs.readFileSync(path.join(root, 'assets', 'public-graph.js'), 'utf8'), context);
   vm.runInNewContext(instrumented, context);
   const api = window.testSite;
   const docs = F.docs();
@@ -516,10 +518,14 @@ test('RS crews and cross-season profiles use resolved RS identities and official
   assert.ok(!crews.includes('Blake Example'));
   assert.ok(person.includes('7th'));
   assert.ok(person.includes('Unavailable'));
-  assert.match(person, /<b>1<\/b><span>Starts/);
+  assert.match(person, /<b>—<\/b><span>Starts/);
+  assert.match(person, /<b>1<\/b><span>Event appearances/);
   assert.ok(!person.includes('NR1'));
   assert.ok(person.includes('competition=rs'));
-  api.ST.models[2027].rallyesport.scoring.results = [{
+  delete api.ST.models[2027];
+  season.year = 2026;
+  select(api, season, {}, true);
+  api.ST.models[2026].rallyesport.scoring.results = [{
     resultId: 'rs-result', status: 'ready', entries: [{
       car: '91', driverPoints: 0, codriverPoints: 0,
       driverEligibility: { status: 'unverified', scoringClass: 'RS0',
@@ -545,9 +551,9 @@ test('RS crews and cross-season profiles use resolved RS identities and official
     assert.ok(!html.includes('does not establish non-membership'));
     assert.ok(!html.includes('RS0 roles receive'));
   }
-  const before = JSON.stringify(api.ST.models[2027].rallyesport);
+  const before = JSON.stringify(api.ST.models[2026].rallyesport);
   api.viewRsGraph('rs-result', { m: 'spos', cars: '91' });
-  assert.equal(JSON.stringify(api.ST.models[2027].rallyesport), before);
+  assert.equal(JSON.stringify(api.ST.models[2026].rallyesport), before);
 });
 test('shared RS graph controls, head-to-head and stage tables preserve hundredths, official finals and gaps', () => {
   const api = harness(), season = emptySeason();

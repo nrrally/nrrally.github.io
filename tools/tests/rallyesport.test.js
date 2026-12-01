@@ -65,6 +65,46 @@ test('review binds raw source and every source row while public projection omits
   assert.equal(E.rallyeSportClassOrder(f.result).status, 'unavailable');
   assert.deepEqual(E.validateRallyeSport(f.data, F.season(2026), {}, f.people), []);
 });
+test('explicit manual classifications need no source reference and bind reviews to the entry method', () => {
+  const f = fixture();
+  const originalScoring = E.calculateRallyeSportScoring(f.data, { year: 2026 }, f.people);
+  f.result.source = { file: '', url: '' };
+  assert.ok(E.validateRallyeSport(f.data, F.season(2026), {}, f.people)
+    .some(issue => /source reference or an explicit manual-entry indication/.test(issue.msg)));
+  assert.equal(E.currentFinalityDigest(f.result, 'rs'), null);
+  f.result.source.manualEntry = true;
+  assert.deepEqual(E.validateRallyeSport(f.data, F.season(2026), {}, f.people), []);
+  assert.deepEqual(E.calculateRallyeSportScoring(f.data, { year: 2026 }, f.people), originalScoring);
+  attest(f.result, 'Administrator confirmed the complete manually entered classification.');
+  assert.equal(E.rallyeSportClassOrder(f.result).status, 'ready');
+  assert.ok(E.currentFinalityDigest(f.result, 'rs'));
+  const projected = E.projectRallyeSport(f.data, { year: 2026 }, f.people);
+  assert.equal(projected.results[0].source.manualEntry, true);
+  assert.equal(E.rallyeSportClassOrder(projected.results[0]).status, 'ready');
+
+  const changedMethod = structuredClone(f.result);
+  delete changedMethod.source.manualEntry;
+  assert.notEqual(E.rallyeSportClassOrderDigest(changedMethod), f.result.classOrderReview.digest);
+  assert.equal(E.rallyeSportClassOrder(changedMethod).status, 'unavailable');
+  const invalid = structuredClone(f.data);
+  invalid.results[0].source.manualEntry = 'yes';
+  assert.equal(E.rallyeSportClassOrderDigest(invalid.results[0]), null);
+  assert.ok(E.validateRallyeSport(invalid, F.season(2026), {}, f.people)
+    .some(issue => /manual-entry indicator/.test(issue.msg)));
+  const badUrl = structuredClone(f.data);
+  badUrl.results[0].source.url = 'javascript:alert(1)';
+  assert.ok(E.validateRallyeSport(badUrl, F.season(2026), {}, f.people)
+    .some(issue => /source URL/.test(issue.msg)));
+  const missingStatus = structuredClone(f.data);
+  missingStatus.results[0].status = '';
+  assert.ok(E.validateRallyeSport(missingStatus, F.season(2026), {}, f.people)
+    .some(issue => /printed status is required/.test(issue.msg)));
+
+  const sourced = fixture();
+  attest(sourced.result);
+  sourced.result.source.manualEntry = true;
+  assert.equal(E.rallyeSportClassOrder(sourced.result).status, 'unavailable');
+});
 test('printed class ordering is independent of scoring mappings and role eligibility', () => {
   const f = fixture();
   for (const entry of f.result.entries) entry.classPos = null;
@@ -1227,6 +1267,44 @@ test('public projection hides member toggles, invitation flags and applicability
 test('public seasons without RallyeSport stay unconfigured rather than invalid', () => {
   const built = E.buildSeason({ season: F.season(2026), rounds: {}, people: F.docs()['data/people.json'], publicProjection: true });
   assert.equal(built.rallyesport.scoring.status, 'unconfigured');
+});
+test('unsupported future RS seasons cannot display a copied scoring snapshot', () => {
+  const f = fixture();
+  const projected = AI.projectPublic({ ...F.season(2026), rallyesport: f.data }, f.people);
+  const load = season => E.buildSeason({ season, rounds: {}, people: f.people, publicProjection: true }).rallyesport;
+  assert.ok(load(projected).scoring.results.some(row => row.status === 'ready'));
+
+  const future = structuredClone(projected);
+  future.year = 2027;
+  const result = load(future);
+  assert.equal(result.scoring.status, 'invalid');
+  assert.deepEqual(result.scoring.results, []);
+  assert.equal(result.scoring.standings, null);
+  assert.equal(result.scoring.provisionalStandings, null);
+  assert.equal(result.results.length, projected.rallyesport.results.length);
+  future.year = '2027';
+  assert.equal(load(future).scoring.status, 'invalid', 'a string year cannot bypass the scoring guard');
+  for (const invalidYear of [null, '2027x', 2027.5]) {
+    future.year = invalidYear;
+    assert.equal(load(future).scoring.status, 'invalid', 'an invalid year cannot bypass the scoring guard');
+  }
+  future.year = 2027;
+  future.rallyesport.scoring.status = 'unconfigured';
+  assert.equal(load(future).scoring.status, 'invalid', 'a label cannot hide copied points');
+  future.rallyesport.scoring.results = [];
+  future.rallyesport.scoring.provisionalStandings = projected.rallyesport.scoring.provisionalStandings;
+  assert.equal(load(future).scoring.status, 'invalid', 'a label cannot hide copied standings');
+
+  const genuineFuture = { ...F.season(2027), rallyesport: structuredClone(f.data) };
+  delete genuineFuture.rallyesport.ruleset;
+  delete genuineFuture.rallyesport.membershipReview;
+  const unconfigured = load(AI.projectPublic(genuineFuture, f.people));
+  assert.equal(unconfigured.scoring.status, 'unconfigured');
+  assert.doesNotMatch(unconfigured.scoring.reason, /2026/);
+  assert.deepEqual(unconfigured.scoring.results, []);
+  const legacy = { events: [], results: [], entryLists: [],
+    scoring: { status: 'unconfigured', reason: 'Synthetic historical season', results: [], standings: null } };
+  assert.equal(E.buildRallyeSport(legacy, f.people, { year: '2026' }, true).scoring.status, 'unconfigured');
 });
 test('published scoring survives projection consumption, with role toggles and explicit provisional blocked rounds', () => {
   function sixRoundFixture() {

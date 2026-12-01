@@ -3,6 +3,7 @@
   'use strict';
   var E = typeof module !== 'undefined' && module.exports ? require('./engine.js') : root.NREngine;
   var LIMITS = { bytes: 4 * 1024 * 1024, items: 10000, string: 16000, depth: 20 };
+  var LAST_LEGACY_NR_YEAR = 2026;
   var POLICY = {
     ranking: 'official-classification',
     overall: 'exclude-class-only-and-rerank',
@@ -30,11 +31,82 @@
   }
   function seasonPath(y) { return 'data/seasons/' + y + '/season.json'; }
   function roundPath(y, id) { return 'data/seasons/' + y + '/rounds/' + id + '.json'; }
+  function createEmptySeason(docs, year, from, makeCurrent) {
+    var site = docs['data/site.json'], src = docs[seasonPath(from)];
+    if (!Number.isInteger(year) || year < 1990 || year > 2100 ||
+        !Number.isInteger(from) || typeof makeCurrent !== 'boolean' || !site ||
+        !Array.isArray(site.seasons) || !src || docs[seasonPath(year)] ||
+        site.seasons.some(function (item) { return +item.year === year; }))
+      throw new Error('Choose a new year and an existing season to copy settings from.');
+    var fresh = { year: year, championship: src.championship || '', shortName: src.shortName || '', status: 'planned',
+      pointsScale: clone(src.pointsScale || { overall: [], cls: [] }), minStarts: src.minStarts || 0,
+      classes: clone(src.classes || []), classMap: { drivers: {}, codrivers: {} },
+      msa: { label: (src.msa && src.msa.label) || 'MSA standings', url: '', generated: '', confirmedRounds: [] },
+      documents: [], events: [], rounds: [], notes: [],
+      rallyesport: { events: [], results: [], entryLists: [] } };
+    var nextSite = clone(site);
+    nextSite.seasons.push({ year: year, label: String(year) });
+    nextSite.seasons.sort(function (a, b) { return a.year - b.year; });
+    if (makeCurrent) nextSite.currentSeason = year;
+    return { site: nextSite, season: fresh };
+  }
   function signature(s) {
     return canonical({ pointsScale: s.pointsScale, minStarts: s.minStarts, classes: s.classes, classMap: s.classMap || {},
       documents: s.documents || [], events: s.events || [], rounds: (s.rounds || []).map(function (r) {
         return { id: r.id, eventId: r.eventId, date: r.date || '', day: r.day || '' };
       }) });
+  }
+  function nrRulesSignature(s) {
+    return canonical({ year: s.year, policy: POLICY, pointsScale: s.pointsScale, minStarts: s.minStarts,
+      classes: (s.classes || []).map(function (item) { return { id: item.id, classOnly: !!item.classOnly }; }) });
+  }
+  function confirmSupportedNrRules(s) {
+    if (!s || !Number.isInteger(s.year) || s.year <= LAST_LEGACY_NR_YEAR ||
+      !Number.isInteger(s.minStarts) || s.minStarts < 0 ||
+      !s.pointsScale || !['overall', 'cls'].every(function (key) {
+        return Array.isArray(s.pointsScale[key]) && s.pointsScale[key].every(function (value) {
+          return typeof value === 'number' && Number.isFinite(value) && value >= 0;
+        });
+      }) || !Array.isArray(s.classes) || !s.classes.length || s.classes.some(function (item) {
+        return !item || typeof item.id !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9_-]*$/.test(item.id) ||
+          /^(?:__proto__|prototype|constructor)$/.test(item.id) ||
+          item.classOnly !== undefined && typeof item.classOnly !== 'boolean';
+      }) || new Set(s.classes.map(function (item) { return item.id; })).size !== s.classes.length)
+      throw new Error('Enter valid NR classes, points scales and minimum starts before reviewing the supported rules.');
+    return { version: 1, profile: 'nr-existing-engine-v1', confirmed: true, signature: nrRulesSignature(s) };
+  }
+  function supportedManualNrRules(s) {
+    var review = s && s._nrRulesReview;
+    return !!(review && Array.isArray(s.classes) && review.version === 1 && review.profile === 'nr-existing-engine-v1' &&
+      review.confirmed === true && review.signature === nrRulesSignature(s));
+  }
+  function currentImportSignature(s) {
+    var review = s && s._aiImport, current = s && signature(s);
+    return !!(review && (review.signature === current || review.calendarReviewedDigest === E.sha256Text(current)));
+  }
+  function carryCalendarReview(s, wasCurrent) {
+    if (wasCurrent && s._aiImport.signature !== signature(s))
+      s._aiImport.calendarReviewedDigest = E.sha256Text(signature(s));
+  }
+  function supportedRulesReview(s) {
+    var review = s && s._aiImport;
+    return supportedManualNrRules(s) || !!(review && review.version === 1 && review.approved === true &&
+      currentImportSignature(s) && review.rules && Array.isArray(review.sources) &&
+      Object.keys(POLICY).every(function (key) {
+        var rule = review.rules[key];
+        return rule && rule.value === POLICY[key] && rule.assessment === 'supported' &&
+          typeof rule.locator === 'string' && !!rule.locator.trim() &&
+          review.sources.some(function (source) {
+            return source && source.id === rule.sourceId && source.readable === true &&
+              ['SSR', 'SR', 'Bulletin'].indexOf(source.kind) >= 0 &&
+              typeof source.title === 'string' && !!source.title.trim() &&
+              typeof source.file === 'string' && !!source.file.trim();
+          });
+      }));
+  }
+  function nrRulesReviewRequired(s) {
+    return !!s && Number.isInteger(s.year) && s.year > LAST_LEGACY_NR_YEAR &&
+      !(s.simpleScoring && !E.validateSimpleScoring(s.simpleScoring).length) && !supportedRulesReview(s);
   }
   function str(nullable) { return { type: nullable ? ['string', 'null'] : 'string', maxLength: LIMITS.string }; }
   function num(nullable, integer) { return { type: nullable ? [integer ? 'integer' : 'number', 'null'] : integer ? 'integer' : 'number', minimum: 0 }; }
@@ -343,24 +415,884 @@
     }
     return { errors: errors, warns: warns };
   }
+  var PREPARATION_PATH = 'data/v2-preparation.json';
+  var prepId = { type: 'string', maxLength: 160, pattern: '^[a-zA-Z0-9._:-]+$' };
+  var optionalPrepId = { type: ['string', 'null'], maxLength: 160, pattern: '^[a-zA-Z0-9._:-]+$' };
+  var prepText = { type: 'string', maxLength: 300 };
+  function prepList(item, max) { return { type: 'array', items: item, maxItems: max }; }
+  var prepRun = obj({ id: prepId, label: prepText, included: bool(), retired: bool() }, ['id', 'label', 'included']);
+  var prepSeason = obj({ id: prepId, name: prepText, league: enumeration(['National Rally', 'RallyeSport']),
+    year: { type: 'string', pattern: '^\\d{4}$' } });
+  var prepEvent = obj({ id: prepId, seasonId: prepId, name: prepText, date: prepText, venue: prepText });
+  var prepProgramme = obj({ id: prepId, seasonId: prepId, eventId: prepId, name: prepText,
+    date: prepText, venue: prepText, runs: prepList(prepRun, 1000), startList: prepList(prepId, 1000), copiedFrom: prepId },
+    ['id', 'seasonId', 'eventId', 'name', 'runs', 'startList']);
+  var prepEntry = obj({ id: prepId, programmeId: prepId, car: prepText, driverId: optionalPrepId,
+    driverLabel: prepText, codriverId: optionalPrepId, codriverLabel: prepText, className: prepText,
+    vehicleId: optionalPrepId, vehicleLabel: prepText, copiedFrom: prepId },
+    ['id', 'programmeId', 'car', 'driverId', 'driverLabel', 'codriverId', 'codriverLabel',
+      'className', 'vehicleId', 'vehicleLabel']);
+  var worksheetValue = { type: 'string', maxLength: 300 };
+  var worksheetRow = obj({ car: prepText, driver: prepText, codriver: prepText, 'class': prepText,
+    vehicle: prepText, status: enumeration(['unreviewed', 'classified', 'DNF', 'DNS']),
+    pos: worksheetValue, classPos: worksheetValue, times: prepList(worksheetValue, 100),
+    stagePos: prepList(worksheetValue, 100), penalty: worksheetValue, total: worksheetValue });
+  var prepWorksheet = obj({ programmeId: prepId, year: num(false, true),
+    mode: enumeration(['nr', 'rs']), targetId: ID, resultId: ID, title: prepText, status: prepText,
+    sourceFile: prepText, sourceUrl: { type: 'string', maxLength: 2000 },
+    sourceDescription: { type: 'string', maxLength: 1000 },
+    stages: prepList(obj({ id: ID, label: prepText }), 100), entries: prepList(worksheetRow, 1000) });
+  var adjustment = obj({ id: prepId, value: { type: 'string', maxLength: 40 },
+    scope: enumeration(['event', 'stage']), stageKey: { type: ['string', 'null'], maxLength: 300 },
+    reason: { type: 'string', maxLength: 1000 }, active: bool() });
+  var adjustmentRecord = obj({ year: num(false, true), mode: enumeration(['nr', 'rs']), resultId: ID,
+    car: prepText, driver: prepText, codriver: prepText, stages: prepList(prepText, 1000),
+    sourceFingerprint: { type: 'string', pattern: '^[a-f0-9]{64}$' },
+    aggregate: { type: ['string', 'null'], maxLength: 40 }, adjustments: prepList(adjustment, 1000) });
+  var archivedAdjustment = obj({ record: adjustmentRecord, reason: { type: 'string', maxLength: 150 },
+    actor: { type: 'string', maxLength: 300 }, at: { type: 'string', maxLength: 100 }, operationId: prepId });
+  var simpleScale = prepList({ type: 'string', maxLength: 40 }, 500);
+  var simpleProfile = obj({ id: prepId, seasonId: prepId, name: prepText, kind: enumeration(['simple-v1']),
+    classScale: simpleScale, overallScale: simpleScale,
+    classScales: prepList(obj({ className: prepText, scale: simpleScale }), 500) });
+  var classAssignment = obj({ year: num(false, true), mode: enumeration(['nr', 'rs']), resultId: ID,
+    car: prepText, className: prepText, sourceFingerprint: { type: 'string', pattern: '^[a-f0-9]{64}$' } });
+  var prepShape = obj({ version: enumeration([1]), seasons: prepList(prepSeason, 100),
+    events: prepList(prepEvent, 10000), programmes: prepList(prepProgramme, 10000),
+    vehicles: prepList(obj({ id: prepId, name: prepText, notes: { type: 'string', maxLength: 2000 } }), 10000),
+    entries: prepList(prepEntry, 10000), worksheets: prepList(prepWorksheet, 1000),
+    adjustments: prepList(adjustmentRecord, 10000), adjustmentArchive: prepList(archivedAdjustment, 10000),
+    simpleProfiles: prepList(simpleProfile, 1000), classAssignments: prepList(classAssignment, 10000) },
+    ['version', 'events', 'programmes', 'entries']);
+
+  function preparationSourceId(prefix, value) {
+    if (typeof value !== 'string' || !value.trim()) return null;
+    var bytes = new TextEncoder().encode(value);
+    if (bytes.length > 97) return null;
+    return prefix + ':' + btoa(Array.from(bytes, function (byte) { return String.fromCharCode(byte); }).join(''))
+      .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  }
+  function preparationCatalog(docs) {
+    var site = docs && docs['data/site.json'], result = [];
+    ((site && site.seasons) || []).forEach(function (meta) {
+      var year = meta.year, season = docs[seasonPath(year)];
+      if (!Number.isInteger(year) || year <= 2026 || !season || season.year !== year) return;
+      result.push({ year: year, mode: 'nr', name: season.championship || ('Northern Regions Rally ' + year),
+        events: season.events || [] });
+      if (season.rallyesport) result.push({ year: year, mode: 'rs',
+        name: 'RallyeSport ' + year, events: season.rallyesport.events || [] });
+    });
+    return result;
+  }
+  function preparationScope(doc, programme, docs) {
+    if (!programme) return null;
+    if (programme.seasonId === 'season:nr:2026') return { year: 2026, mode: 'nr' };
+    if (programme.seasonId === 'season:rs:2026') return { year: 2026, mode: 'rs' };
+    var match = /^season:(nr|rs):(\d{4})$/.exec(programme.seasonId || '');
+    if (match && preparationCatalog(docs).some(function (item) {
+      return item.mode === match[1] && item.year === +match[2];
+    })) return { year: +match[2], mode: match[1] };
+    var planned = ((doc && doc.seasons) || []).filter(function (item) { return item.id === programme.seasonId; })[0];
+    return planned ? { year: +planned.year, mode: planned.league === 'National Rally' ? 'nr' : 'rs' } : null;
+  }
+  function validatePreparation(doc, docs) {
+    if (doc === undefined) return [];
+    var errors = schemaErrors(doc, prepShape), seasons = Object.create(null), events = Object.create(null), programmes = Object.create(null),
+      entries = Object.create(null), people = Object.create(null), vehicles = Object.create(null), s = docs && docs['data/seasons/2026/season.json'];
+    if (errors.length) return errors;
+    function error(message) { if (errors.length < 100) errors.push(message); }
+    function text(value, label, required) {
+      if (value !== value.trim() || required && !value || /[\u0000-\u001f\u007f]/.test(value)) error(label + ' is invalid.');
+    }
+    function date(value, label) {
+      try { if (!validDate(value)) error(label + ' is invalid.'); }
+      catch (e) { error(label + ' is invalid.'); }
+    }
+    if (s && !s.rallyesport) return ['The 2026 working season is incomplete for private preparation.'];
+    if (s) {
+      seasons['season:nr:2026'] = true; seasons['season:rs:2026'] = true;
+      (s.events || []).forEach(function (event) { events[preparationSourceId('event:nr', event.id)] = 'season:nr:2026'; });
+      (s.rallyesport.events || []).forEach(function (event) { events[preparationSourceId('event:rs', event.id)] = 'season:rs:2026'; });
+    }
+    var seasonKeys = Object.create(null);
+    (doc.seasons || []).forEach(function (item) {
+      if (!/^season-/.test(item.id) || seasons[item.id]) error('A private season ID is invalid or duplicated.');
+      var key = item.year + ':' + item.league;
+      if (seasonKeys[key]) error('A private season already exists for this competition and year.');
+      seasonKeys[key] = true; seasons[item.id] = true;
+      text(item.name, 'Season name', true);
+    });
+    preparationCatalog(docs).forEach(function (catalogue) {
+      var seasonId = 'season:' + catalogue.mode + ':' + catalogue.year;
+      seasons[seasonId] = true;
+      catalogue.events.forEach(function (event) {
+        var id = preparationSourceId('event:' + catalogue.mode + ':' + catalogue.year, event.id);
+        if (!id || events[id]) error('A working rally ID is invalid or duplicated.');
+        else events[id] = seasonId;
+      });
+    });
+    var profileIds = Object.create(null);
+    (doc.simpleProfiles || []).forEach(function (profile) {
+      if (profileIds[profile.id] || !seasons[profile.seasonId])
+        error('A draft points profile has a duplicated ID or missing season.');
+      profileIds[profile.id] = true;
+      text(profile.name, 'Points profile name', true);
+      function checkScale(scale) {
+        if (!scale.length || scale.some(function (value) {
+          return !/^-?\d{1,15}(?:\.\d{1,9}|\/[1-9]\d{0,14})?$/.test(value);
+        })) error('A draft points scale is empty or invalid.');
+      }
+      checkScale(profile.classScale); checkScale(profile.overallScale);
+      var classes = Object.create(null);
+      profile.classScales.forEach(function (item) {
+        var key = E.normClass(item.className);
+        if (!key || classes[key]) error('Draft class-specific points need distinct classes.');
+        classes[key] = true;
+        text(item.className, 'Points class', true);
+        checkScale(item.scale);
+      });
+    });
+    var assignmentKeys = Object.create(null);
+    (doc.classAssignments || []).forEach(function (assignment) {
+      var key = JSON.stringify([assignment.year, assignment.mode, assignment.resultId, assignment.car]);
+      if (assignmentKeys[key]) error('A draft class assignment is duplicated.');
+      assignmentKeys[key] = true;
+      if (assignment.year < 2026 || assignment.year > 2100) error('A draft class assignment has an invalid season.');
+      text(assignment.car, 'Class assignment car', true);
+      text(assignment.className, 'Assigned class', true);
+      if (assignment.className.length > 80) error('An assigned class is too long.');
+    });
+    (((docs['data/people.json'] || {}).people) || []).forEach(function (person) {
+      people[preparationSourceId('person', person.id)] = true;
+    });
+    (doc.vehicles || []).forEach(function (vehicle) {
+      if (!/^vehicle-/.test(vehicle.id) || vehicles[vehicle.id]) error('A private vehicle ID is invalid or duplicated.');
+      vehicles[vehicle.id] = true;
+      text(vehicle.name, 'Vehicle name', true); text(vehicle.notes, 'Vehicle notes', false);
+    });
+    doc.events.forEach(function (event) {
+      if (!/^event-/.test(event.id)) error('A private rally has an invalid ID namespace.');
+      if (events[event.id]) error('A private rally ID is duplicated.');
+      if (!seasons[event.seasonId]) error('A private rally refers to an unsupported season.');
+      events[event.id] = event.seasonId;
+      text(event.name, 'Rally name', true); text(event.venue, 'Rally venue', false); date(event.date, 'Rally date');
+    });
+    doc.programmes.forEach(function (programme) {
+      if (!/^programme-/.test(programme.id)) error('A private programme has an invalid ID namespace.');
+      if (programmes[programme.id]) error('A private programme ID is duplicated.');
+      if (events[programme.eventId] !== programme.seasonId) error('A private programme refers to a missing or different-season rally.');
+      programmes[programme.id] = programme;
+      text(programme.name, 'Programme name', true);
+      if (programme.date !== undefined) date(programme.date, 'Programme date');
+      if (programme.venue !== undefined) text(programme.venue, 'Programme venue', false);
+      var runIds = Object.create(null), labels = Object.create(null);
+      programme.runs.forEach(function (run) {
+        text(run.label, 'Stage label', true);
+        var key = run.label.toLocaleLowerCase();
+        if (runIds[run.id] || labels[key]) error('A private programme has duplicate stage IDs or labels.');
+        runIds[run.id] = true; labels[key] = true;
+      });
+    });
+    var adjustmentKeys = Object.create(null);
+    (doc.adjustments || []).forEach(function (record) {
+      var key = JSON.stringify([record.year, record.mode, record.resultId, record.car]);
+      if (adjustmentKeys[key]) error('A private adjustment record is duplicated.');
+      adjustmentKeys[key] = true;
+      if (record.year < 2026 || record.year > 9999) error('A private adjustment season is invalid.');
+      ['car', 'driver', 'codriver'].forEach(function (field) { text(record[field], 'Adjustment ' + field, field === 'car'); });
+      var stages = Object.create(null), ids = Object.create(null);
+      record.stages.forEach(function (stage) {
+        text(stage, 'Adjustment stage', true);
+        if (stages[stage]) error('An adjustment record has duplicate stages.');
+        stages[stage] = true;
+      });
+      record.adjustments.forEach(function (item) {
+        if (ids[item.id]) error('An adjustment record has duplicate adjustment IDs.');
+        ids[item.id] = true;
+        if (item.scope === 'stage' ? !item.stageKey || !stages[item.stageKey] : item.stageKey !== null)
+          error('An adjustment has an invalid stage scope.');
+        text(item.reason, 'Adjustment reason', true);
+        if (!/^-?\d{1,9}:(?:\d{2}:)?[0-5]\d(?:\.\d{1,6})?$/.test(item.value))
+          error('An adjustment has an invalid duration.');
+      });
+    });
+    (doc.adjustmentArchive || []).forEach(function (item) {
+      text(item.reason, 'Archived adjustment decision', true);
+      text(item.actor, 'Archived adjustment actor', true);
+      text(item.at, 'Archived adjustment time', true);
+    });
+    doc.entries.forEach(function (entry) {
+      if (!/^entry-/.test(entry.id)) error('A private crew has an invalid ID namespace.');
+      if (entries[entry.id]) error('A private crew ID is duplicated.');
+      entries[entry.id] = entry;
+      if (!programmes[entry.programmeId]) error('A private crew refers to a missing programme.');
+      ['car', 'driverLabel', 'codriverLabel', 'className', 'vehicleLabel'].forEach(function (field) {
+        text(entry[field], 'Crew ' + field, false);
+      });
+      if (!entry.driverId && !entry.driverLabel) error('A private crew needs a driver identity or name.');
+      if (entry.driverId && !people[entry.driverId] || entry.codriverId && !people[entry.codriverId])
+        error('A private crew refers to a missing competitor identity.');
+      if (entry.vehicleId && !vehicles[entry.vehicleId]) error('A private crew refers to a missing vehicle.');
+      if (entry.driverId && entry.driverId === entry.codriverId) error('A private crew has the same person in both roles.');
+    });
+    doc.programmes.forEach(function (programme) {
+      var seen = Object.create(null);
+      programme.startList.forEach(function (entryId) {
+        if (seen[entryId] || !entries[entryId] || entries[entryId].programmeId !== programme.id)
+          error('A draft order contains a missing, duplicated or different-programme crew.');
+        seen[entryId] = true;
+      });
+    });
+    var worksheetProgrammes = Object.create(null), worksheetTargets = Object.create(null);
+    (doc.worksheets || []).forEach(function (sheet) {
+      var programme = programmes[sheet.programmeId], scope = preparationScope(doc, programme, docs);
+      var key = sheet.year + ':' + sheet.mode + ':' + sheet.targetId;
+      if (!scope || scope.year !== sheet.year || scope.mode !== sheet.mode)
+        error('A private worksheet refers to a different or missing programme.');
+      if (worksheetProgrammes[sheet.programmeId] || worksheetTargets[key])
+        error('A private worksheet duplicates a programme or result target.');
+      worksheetProgrammes[sheet.programmeId] = true; worksheetTargets[key] = true;
+      if (sheet.year < 1990 || sheet.year > 2100 || sheet.mode === 'nr' && sheet.resultId !== sheet.targetId)
+        error('A private worksheet has an invalid season or result ID.');
+      var stageIds = Object.create(null), labels = Object.create(null);
+      sheet.stages.forEach(function (stage) {
+        var label = stage.label.trim().toLocaleLowerCase();
+        if (!label || stageIds[stage.id] || labels[label] || sheet.mode === 'rs' && stage.label.length > 40)
+          error('A private worksheet has an invalid or duplicate stage.');
+        stageIds[stage.id] = true; labels[label] = true;
+      });
+      if (!sheet.stages.length || sheet.entries.some(function (entry) {
+        return entry.times.length !== sheet.stages.length || entry.stagePos.length !== sheet.stages.length;
+      })) error('A private worksheet needs aligned stage and row cells.');
+    });
+    return errors;
+  }
+  function applyClassDrafts(documents, year, mode) {
+    var season = documents[seasonPath(year)], prep = documents[PREPARATION_PATH];
+    var assignments = (prep.classAssignments || []).filter(function (item) { return item.year === year && item.mode === mode; });
+    if (!assignments.length) throw new Error('No car-class drafts are available for this season.');
+    var people = documents['data/people.json'], rounds = {};
+    (season.rounds || []).filter(function (item) { return item.results; }).forEach(function (item) {
+      var round = documents[roundPath(year, item.id)];
+      if (!round) throw new Error('A working classification is missing.');
+      rounds[item.id] = projectPublic(round, people);
+    });
+    var model = E.buildSeason({ season: projectPublic(season, people), rounds: rounds,
+      people: people, publicProjection: true });
+    var changed = false;
+    assignments.forEach(function (assignment) {
+      var results = mode === 'nr' ? [documents[roundPath(year, assignment.resultId)]].filter(Boolean) :
+        ((season.rallyesport || {}).results || []).filter(function (item) { return item.id === assignment.resultId; });
+      var projected = (mode === 'nr' ? model.rounds : model.rallyesport.results)
+        .filter(function (item) { return item.id === assignment.resultId; });
+      if (results.length !== 1 || projected.length !== 1)
+        throw new Error('A class draft no longer identifies exactly one classification.');
+      var rows = (results[0].entries || []).filter(function (item) { return String(item.car) === assignment.car; });
+      var displayRows = (projected[0].entries || []).filter(function (item) { return String(item.car) === assignment.car; });
+      if (rows.length !== 1 || displayRows.length !== 1)
+        throw new Error('A class draft no longer identifies exactly one car.');
+      var row = rows[0], display = displayRows[0];
+      var enteredClass = String(mode === 'rs' && (year > 2026 || season.rallyesport.simpleScoring) ?
+        row.scoredClass || display['class'] || '' : display.cls || display['class'] || '');
+      var fingerprint = E.sha256Text(JSON.stringify([year, mode, assignment.resultId, String(row.car),
+        row.driver || '', row.codriver || '', row['class'] || '', row.scoredClass || '',
+        enteredClass, row.vehicle || '']));
+      if (fingerprint !== assignment.sourceFingerprint)
+        throw new Error('A class draft has changed or ambiguous source details. Review it again.');
+      if (row.scoredClass !== assignment.className) changed = true;
+      row.scoredClass = assignment.className;
+    });
+    prep.classAssignments = prep.classAssignments.filter(function (item) { return item.year !== year || item.mode !== mode; });
+    return changed;
+  }
+  function applyPreparationClasses(docs, seasonId) {
+    var match = typeof seasonId === 'string' && /^season:(nr|rs):(\d{4})$/.exec(seasonId);
+    if (!match) throw new Error('Choose a season with saved car-class drafts.');
+    var mode = match[1], year = Number(match[2]), documents = clone(docs);
+    var season = documents[seasonPath(year)], prep = documents[PREPARATION_PATH];
+    if (!season || !prep || validatePreparation(prep, documents).length)
+      throw new Error('Review the private preparation before applying classes.');
+    var unconfigured = mode === 'nr' ? nrRulesReviewRequired(season) :
+      season.rallyesport && E.calculateRallyeSportScoring(season.rallyesport, season, documents['data/people.json']).status === 'unconfigured';
+    if (mode === 'rs' && !unconfigured && !(season.rallyesport || {}).simpleScoring)
+      throw new Error('The archived RallyeSport policy cannot apply an individual assigned class. Review a simple points transition with the class instead.');
+    if (!applyClassDrafts(documents, year, mode)) throw new Error('No car-class changes were made.');
+    if (mode === 'nr' && season.msa) season.msa.confirmedRounds = [];
+    var changedPaths = Object.keys(documents).filter(function (key) { return canonical(documents[key]) !== canonical(docs[key]); });
+    var errors = validateDocuments(documents).filter(function (issue) { return issue.level === 'error'; });
+    if (errors.length) throw new Error(errors.map(function (issue) { return issue.path + ': ' + issue.msg; }).join('\n'));
+    return { documents: documents, changedPaths: changedPaths };
+  }
+  function applyPreparationSimpleScoring(docs, seasonId, policyId) {
+    var match = typeof seasonId === 'string' && /^season:(nr|rs):(\d{4})$/.exec(seasonId);
+    if (!match || typeof policyId !== 'string') throw new Error('Choose a season and a saved points draft.');
+    var mode = match[1], year = Number(match[2]), path = seasonPath(year);
+    var documents = clone(docs), season = documents[path], prep = documents[PREPARATION_PATH];
+    if (!prep || validatePreparation(prep, documents).length) throw new Error('Review the private preparation before applying points.');
+    var profiles = (prep.simpleProfiles || []).filter(function (item) { return item.id === policyId && item.seasonId === seasonId; });
+    if (!season || profiles.length !== 1) throw new Error('The saved season or points draft is missing or ambiguous.');
+    var profile = profiles[0], classScales = Object.create(null);
+    profile.classScales.forEach(function (item) {
+      var key = E.normClass(item.className);
+      if (!key || Object.prototype.hasOwnProperty.call(classScales, key))
+        throw new Error('A class-specific points scale is missing or duplicated.');
+      classScales[key] = clone(item.scale);
+    });
+    var policy = { kind: 'simple-v1', classScale: clone(profile.classScale),
+      overallScale: clone(profile.overallScale), classScales: classScales };
+    var policyErrors = E.validateSimpleScoring(policy);
+    if (policyErrors.length) throw new Error(policyErrors.join(' '));
+    var target = mode === 'nr' ? season : season.rallyesport;
+    if (!target) throw new Error('The RallyeSport season is missing.');
+    var scoringChanged = canonical(target.simpleScoring) !== canonical(policy);
+    var assignments = (prep.classAssignments || []).filter(function (item) { return item.year === year && item.mode === mode; });
+    if (assignments.length && applyClassDrafts(documents, year, mode)) scoringChanged = true;
+    if (!scoringChanged) throw new Error('No points or class changes were made.');
+    target.simpleScoring = policy;
+    if (mode === 'nr' && season.msa) season.msa.confirmedRounds = [];
+    var changedPaths = Object.keys(documents).filter(function (key) { return canonical(documents[key]) !== canonical(docs[key]); });
+    if (!changedPaths.length) throw new Error('No points or class changes were made.');
+    var errors = validateDocuments(documents).filter(function (issue) { return issue.level === 'error'; });
+    if (errors.length) throw new Error(errors.map(function (issue) { return issue.path + ': ' + issue.msg; }).join('\n'));
+    return { documents: documents, changedPaths: changedPaths };
+  }
+  function preparationWorksheet(docs, programmeId, year, mode, targetId, resultId) {
+    var prep = docs[PREPARATION_PATH], errors = validatePreparation(prep, docs);
+    if (!prep || errors.length) throw new Error('Review the private preparation before creating a worksheet.');
+    var programme = prep.programmes.filter(function (item) { return item.id === programmeId; })[0];
+    var expected = preparationScope(prep, programme, docs);
+    var season = docs[seasonPath(year)], site = docs['data/site.json'];
+    if (!expected || expected.year !== year || expected.mode !== mode || !season ||
+      !site || !(site.seasons || []).some(function (item) { return item.year === year; }))
+      throw new Error('The plan and selected working season or competition do not match.');
+    if ((prep.worksheets || []).some(function (sheet) {
+      return sheet.programmeId === programmeId || sheet.year === year && sheet.mode === mode && sheet.targetId === targetId;
+    })) throw new Error('A private worksheet already exists for this plan or result target.');
+    if (mode === 'nr') {
+      var round = (season.rounds || []).filter(function (item) { return item.id === targetId; })[0];
+      if (!round || round.results || docs[roundPath(year, targetId)])
+        throw new Error('Choose an NR round without existing results.');
+      resultId = targetId;
+    } else if (mode === 'rs') {
+      var rs = season.rallyesport;
+      if (!rs || !(rs.events || []).some(function (item) { return item.id === targetId; }) ||
+        (rs.results || []).some(function (item) { return item.eventId === targetId || item.id === resultId; }) ||
+        !/^[a-zA-Z0-9][a-zA-Z0-9_-]*$/.test(resultId || ''))
+        throw new Error('Choose an RS event without an existing classification.');
+    } else throw new Error('Choose a supported competition.');
+    var stages = programme.runs.filter(function (run) { return run.included && !run.retired; });
+    if (!stages.length || stages.length > 100 || mode === 'rs' && stages.some(function (run) { return run.label.length > 40; }))
+      throw new Error('Prepare at least one supported stage before creating the worksheet.');
+    var people = ((docs['data/people.json'] || {}).people || []);
+    function name(entry, role) {
+      var label = entry[role + 'Label'], identity = entry[role + 'Id'];
+      var person = identity && people.filter(function (item) {
+        return preparationSourceId('person', item.id) === identity;
+      })[0];
+      return label || (person && person.name) || '';
+    }
+    var entries = prep.entries.filter(function (entry) { return entry.programmeId === programmeId; }).map(function (entry) {
+      return { car: entry.car, driver: name(entry, 'driver'), codriver: name(entry, 'codriver'),
+        'class': entry.className, vehicle: entry.vehicleLabel, status: 'unreviewed', pos: '', classPos: '',
+        times: stages.map(function () { return ''; }), stagePos: stages.map(function () { return ''; }),
+        penalty: '', total: '' };
+    });
+    var sheet = { programmeId: programmeId, year: year, mode: mode, targetId: targetId, resultId: resultId,
+      title: '', status: '', sourceFile: '', sourceUrl: '', sourceDescription: '',
+      stages: stages.map(function (run, index) { return { id: 'stage-' + (index + 1), label: run.label }; }),
+      entries: entries };
+    var shapeErrors = schemaErrors(sheet, prepWorksheet);
+    if (shapeErrors.length) throw new Error('The prepared worksheet is too large or invalid: ' + shapeErrors.join(' '));
+    return sheet;
+  }
+  function updateWorkingCalendarEvent(docs, seasonId, eventId, patch) {
+    var match = /^season:(nr|rs):(\d{4})$/.exec(seasonId || '');
+    if (!match || +match[2] < 2026 || typeof eventId !== 'string' || !eventId ||
+        !patch || typeof patch !== 'object' || Array.isArray(patch) ||
+        Object.keys(patch).sort().join(',') !== 'dates,name,venue')
+      throw new Error('Choose an existing rally and review its calendar details.');
+    Object.keys(patch).forEach(function (field) {
+      if (typeof patch[field] !== 'string' || patch[field].length > 200 ||
+          /[\u0000-\u001f\u007f]/.test(patch[field]) || field === 'name' && !patch[field].trim())
+        throw new Error('Enter a rally name and valid calendar details.');
+    });
+    var documents = clone(docs), path = seasonPath(+match[2]), season = documents[path];
+    var wasCurrent = currentImportSignature(season);
+    var events = season && (match[1] === 'nr' ? season.events : season.rallyesport && season.rallyesport.events);
+    var matches = Array.isArray(events) ? events.filter(function (event) { return event.id === eventId; }) : [];
+    if (matches.length !== 1) throw new Error('The working rally is missing or ambiguous.');
+    var changed = false;
+    Object.keys(patch).forEach(function (field) {
+      var previous = matches[0][field] == null ? '' : matches[0][field];
+      if (patch[field] === previous) return;
+      var value = patch[field].trim();
+      if (previous !== value) {
+        matches[0][field] = value;
+        changed = true;
+      }
+    });
+    if (!changed) throw new Error('No calendar changes were made.');
+    carryCalendarReview(season, wasCurrent);
+    var errors = validateDocuments(documents).filter(function (issue) { return issue.level === 'error'; });
+    if (errors.length) throw new Error(errors.map(function (issue) { return issue.path + ': ' + issue.msg; }).join('\n'));
+    return { documents: documents, changedPaths: [path] };
+  }
+  function createPreparationCalendarWorksheet(docs, programmeId, championship) {
+    var documents = clone(docs), prep = documents[PREPARATION_PATH];
+    if (!prep || validatePreparation(prep, documents).length)
+      throw new Error('Review the private preparation before creating a calendar target.');
+    var programme = (prep.programmes || []).filter(function (item) { return item.id === programmeId; })[0];
+    var scope = preparationScope(prep, programme, documents);
+    var event = programme && (prep.events || []).filter(function (item) { return item.id === programme.eventId; })[0];
+    if (!scope || !event || (prep.worksheets || []).some(function (item) { return item.programmeId === programmeId; }))
+      throw new Error('Choose a private rally programme without a saved worksheet.');
+    var path = seasonPath(scope.year), season = documents[path];
+    var wasCurrent = currentImportSignature(season);
+    if (!season || !documents['data/site.json'] ||
+        !(documents['data/site.json'].seasons || []).some(function (item) { return item.year === scope.year; }))
+      throw new Error('Create the working season before adding its calendar.');
+    if (scope.mode === 'nr' && championship !== null ||
+        scope.mode === 'rs' && championship !== null && typeof championship !== 'boolean')
+      throw new Error('Choose a valid championship status.');
+    var eventId = 'v2-' + E.sha256Text(event.id).slice(0, 24), targetId;
+    var events = scope.mode === 'nr' ? season.events : season.rallyesport && season.rallyesport.events;
+    if (!Array.isArray(events)) throw new Error('The working calendar is unavailable.');
+    var existing = events.filter(function (item) { return item.id === eventId; });
+    var linked = (prep.worksheets || []).some(function (sheet) {
+      var source = prep.programmes.filter(function (item) { return item.id === sheet.programmeId; })[0];
+      if (!source || source.eventId !== event.id || sheet.year !== scope.year || sheet.mode !== scope.mode) return false;
+      return scope.mode === 'rs' ? sheet.targetId === eventId :
+        (season.rounds || []).some(function (round) { return round.id === sheet.targetId && round.eventId === eventId; });
+    });
+    if (existing.length > 1 || existing.length === 1 && !linked)
+      throw new Error('The planned rally conflicts with an existing calendar ID.');
+    if (existing.length && (existing[0].name !== event.name || existing[0].dates !== event.date ||
+        (existing[0].venue || '') !== event.venue))
+      throw new Error('The planned rally and existing calendar differ. Reconcile them before adding another programme.');
+    if (!existing.length) {
+      var calendarEvent = scope.mode === 'nr' ?
+        { id: eventId, name: event.name, short: event.name, dates: event.date, venue: event.venue, surface: '', links: {} } :
+        { id: eventId, name: event.name, dates: event.date };
+      if (scope.mode === 'rs' && event.venue) calendarEvent.venue = event.venue;
+      if (scope.mode === 'rs' && championship !== null) {
+        calendarEvent.countsForChampionship = championship;
+        if (championship) calendarEvent.championshipEvidence = 'Confirmed by administrator in v2.';
+      }
+      events.push(calendarEvent);
+    }
+    if (scope.mode === 'nr') {
+      var max = 0;
+      (season.rounds || []).forEach(function (round) {
+        var digits = String(round.id).replace(/\D/g, ''), number = Number(digits);
+        if (digits && (!Number.isSafeInteger(number) || number >= 1000000))
+          throw new Error('The existing round IDs need review before adding another round.');
+        if (number > max) max = number;
+      });
+      targetId = 'R' + (max + 1);
+      season.rounds.push({ id: targetId, eventId: eventId, day: '', date: programme.date || '' });
+    } else {
+      targetId = eventId;
+      if ((prep.worksheets || []).some(function (sheet) {
+        return sheet.year === scope.year && sheet.mode === 'rs' && sheet.targetId === targetId;
+      })) throw new Error('This RS event already has a private worksheet.');
+    }
+    var resultId = scope.mode === 'nr' ? targetId : 'v2-' + E.sha256Text(programmeId).slice(0, 24);
+    var sheet = preparationWorksheet(documents, programmeId, scope.year, scope.mode, targetId, resultId);
+    prep.worksheets = (prep.worksheets || []).concat([sheet]);
+    carryCalendarReview(season, wasCurrent);
+    var issues = validateDocuments(documents).filter(function (issue) { return issue.level === 'error'; });
+    if (issues.length) throw new Error(issues.map(function (issue) { return issue.path + ': ' + issue.msg; }).join('\n'));
+    return { documents: documents, changedPaths: [PREPARATION_PATH, path], targetId: targetId };
+  }
+  function acceptPreparationWorksheet(docs, year, mode, targetId) {
+    var prep = docs[PREPARATION_PATH], season = docs[seasonPath(year)];
+    var errors = validatePreparation(prep, docs);
+    if (!prep || errors.length) throw new Error('Review the private preparation before using this worksheet.');
+    var sheet = (prep.worksheets || []).filter(function (item) {
+      return item.year === year && item.mode === mode && item.targetId === targetId;
+    })[0];
+    if (!sheet || !season) throw new Error('This private worksheet or its working season is missing.');
+    if (mode === 'nr') {
+      var round = (season.rounds || []).filter(function (item) { return item.id === targetId; })[0];
+      if (!round || round.results || docs[roundPath(year, targetId)])
+        throw new Error('This NR round already has results or no longer exists.');
+    } else if (mode === 'rs') {
+      var data = season.rallyesport;
+      if (!data || !(data.events || []).some(function (item) { return item.id === targetId; }) ||
+        (data.results || []).some(function (item) { return item.eventId === targetId || item.id === sheet.resultId; }))
+        throw new Error('This RS event already has a classification or no longer exists.');
+    } else throw new Error('Choose a supported competition.');
+    if (!sheet.title.trim() || !sheet.status.trim())
+      throw new Error('Enter the classification title and status before reviewing.');
+    if (sheet.sourceFile && /[\\/:]/.test(sheet.sourceFile)) throw new Error('Use a source filename or title, not a local path.');
+    if (sheet.sourceUrl) {
+      try {
+        var url = new URL(sheet.sourceUrl);
+        if (url.protocol !== 'https:' || url.username || url.password) throw new Error('Invalid URL');
+      } catch (e) { throw new Error('Use an HTTPS source URL without credentials.'); }
+    }
+    if (!sheet.entries.length) throw new Error('Enter the complete classification before reviewing.');
+    function number(value, label) {
+      var text = value.trim();
+      if (!text) return null;
+      if (!/^[1-9]\d*$/.test(text) || !Number.isSafeInteger(+text))
+        throw new Error(label + ' must be a positive whole number or blank.');
+      return +text;
+    }
+    function optional(value) { return value.trim() || null; }
+    var candidate = { id: sheet.resultId, title: sheet.title.trim(), status: sheet.status.trim(),
+      stages: mode === 'nr' ? sheet.stages.map(function (stage) { return stage.label; }) : clone(sheet.stages),
+      source: { file: sheet.sourceFile.trim(), url: sheet.sourceUrl.trim() }, notes: [], entries: [] };
+    if (mode === 'rs') {
+      candidate.eventId = targetId;
+      candidate.source.manualEntry = true;
+      if (sheet.sourceDescription.trim()) candidate.source.description = sheet.sourceDescription.trim();
+    }
+    candidate.entries = sheet.entries.map(function (entry, index) {
+      var label = 'Row ' + (index + 1), pos = number(entry.pos, label + ' overall position'),
+        classPos = number(entry.classPos, label + ' class position');
+      if (entry.status === 'unreviewed') throw new Error('Choose an explicit status for every classification row.');
+      if (entry.status !== 'classified' && (pos !== null || classPos !== null || entry.total.trim()))
+        throw new Error(label + ': DNF or DNS cannot have a classified position or total.');
+      if (entry.status === 'DNS' && entry.times.some(function (value) { return !!value.trim(); }))
+        throw new Error(label + ': DNS cannot have stage times.');
+      var row = { car: entry.car.trim(), driver: entry.driver.trim(), codriver: entry.codriver.trim(),
+        'class': entry['class'].trim(), vehicle: entry.vehicle.trim(), status: entry.status, pos: pos,
+        times: entry.times.map(optional), stagePos: entry.stagePos.map(function (value) {
+          return number(value, label + ' stage position');
+        }), total: optional(entry.total) };
+      if (mode === 'nr') { row.stages = null; row.pen = optional(entry.penalty); }
+      else { row.classPos = classPos; row.penalty = optional(entry.penalty); row.invited = null; }
+      return row;
+    });
+    var issues;
+    if (mode === 'nr') issues = E.validateRound(candidate, {}).filter(function (item) { return item.level === 'error'; });
+    else {
+      var rs = clone(season.rallyesport);
+      var resultIndex = rs.results.length;
+      rs.results.push(candidate);
+      var rounds = {};
+      (season.rounds || []).forEach(function (item) { rounds[item.id] = docs[roundPath(year, item.id)]; });
+      var prefix = 'RallyeSport: result ' + (resultIndex + 1) + ' ';
+      issues = E.validateRallyeSport(rs, season, rounds, docs['data/people.json']).filter(function (item) {
+        return item.level === 'error' && item.msg.indexOf(prefix) === 0;
+      });
+    }
+    if (issues.length) throw new Error(issues.map(function (item) { return item.msg; }).join('\n'));
+    return candidate;
+  }
+  function materializePreparationWorksheet(docs, programmeId) {
+    var prep = docs[PREPARATION_PATH], sheets = prep && prep.worksheets || [];
+    var matching = sheets.filter(function (sheet) { return sheet.programmeId === programmeId; });
+    if (matching.length !== 1) throw new Error('Choose a saved private worksheet.');
+    var sheet = matching[0], candidate = acceptPreparationWorksheet(docs, sheet.year, sheet.mode, sheet.targetId);
+    var next = clone(docs), seasonKey = seasonPath(sheet.year), season = next[seasonKey], changed = [seasonKey];
+    if (sheet.mode === 'nr') {
+      var path = roundPath(sheet.year, sheet.targetId);
+      next[path] = candidate;
+      season.rounds.filter(function (round) { return round.id === sheet.targetId; })[0].results = true;
+      changed.push(path);
+    } else {
+      season.rallyesport.results.push(candidate);
+    }
+    return { documents: next, changedPaths: changed };
+  }
   function validateDocuments(docs) {
-    var issues = E.validateDataset(docs);
+    var validationDocs = Object.assign({}, docs);
     Object.keys(docs).forEach(function (path) {
-      if (/^data\/seasons\/\d+\/rounds\/.+\.json$/.test(path) && docs[path]._aiImport) {
-        validateResolvedRound(docs[path], docs['data/people.json']).forEach(function (msg) { issues.push({ level: 'error', path: path, msg: msg }); });
+      if (/^data\/seasons\/\d+\/season\.json$/.test(path) && nrRulesReviewRequired(docs[path])) {
+        validationDocs[path] = Object.assign({}, docs[path], { nrPointsUnconfigured: true });
+      }
+    });
+    var issues = E.validateDataset(validationDocs);
+    validatePreparation(docs[PREPARATION_PATH], docs).forEach(function (msg) {
+      issues.push({ level: 'error', path: PREPARATION_PATH, msg: 'Private preparation: ' + msg });
+    });
+    Object.keys(docs).forEach(function (path) {
+      if (/^data\/seasons\/\d+\/rounds\/.+\.json$/.test(path)) {
+        if (Object.prototype.hasOwnProperty.call(docs[path], '_preparedWorksheet'))
+          issues.push({ level: 'error', path: path, msg: 'This preparation worksheet needs an explicit complete-source review before publication.' });
+        if (docs[path]._aiImport) validateResolvedRound(docs[path], docs['data/people.json']).forEach(function (msg) { issues.push({ level: 'error', path: path, msg: msg }); });
       }
       if (!/^data\/seasons\/\d+\/season\.json$/.test(path)) return;
       var s = docs[path], m = s._aiImport;
+      if (Object.prototype.hasOwnProperty.call(s, 'nrPointsUnconfigured'))
+        issues.push({ level: 'error', path: path, msg: 'NR points availability is derived, not a working-season setting.' });
+      ((s.rallyesport || {}).results || []).forEach(function (result) {
+        if (Object.prototype.hasOwnProperty.call(result, '_preparedWorksheet'))
+          issues.push({ level: 'error', path: path, msg: 'An RS preparation worksheet needs an explicit complete-source review before publication.' });
+      });
       if (!m) return;
-      if (m.version !== 1) issues.push({ level: 'error', path: path, msg: 'Unknown AI rules review version. Update the importer or review with the supported contract.' });
-      if (!m.approved || m.signature !== signature(s)) issues.push({ level: 'error', path: path, msg: 'AI-imported rules/settings changed or are unapproved. Review the regulations in AI Import before publishing.' });
+      var importLevel = s.year > LAST_LEGACY_NR_YEAR ||
+        s.simpleScoring && !E.validateSimpleScoring(s.simpleScoring).length ? 'warn' : 'error';
+      var importNote = importLevel === 'warn' ? ' This imported review is retained but is not a scoring approval.' : '';
+      if (m.version !== 1) issues.push({ level: importLevel, path: path, msg: 'Unknown AI rules review version. Update the importer or review with the supported contract.' + importNote });
+      if (!m.approved || !currentImportSignature(s)) issues.push({ level: importLevel, path: path, msg: 'AI-imported rules/settings changed or are unapproved.' + importNote });
       if (!m.rules || Object.keys(POLICY).some(function (k) { return !m.rules[k] || m.rules[k].value !== POLICY[k] || m.rules[k].assessment !== 'supported' ||
-        !m.rules[k].locator || !Array.isArray(m.sources) || !m.sources.some(function (source) { return source.id === m.rules[k].sourceId && source.readable && ['SSR', 'SR', 'Bulletin'].indexOf(source.kind) >= 0; }); })) issues.push({ level: 'error', path: path, msg: 'Unsupported, uncited or unresolved AI scoring rules.' });
+        !m.rules[k].locator || !Array.isArray(m.sources) || !m.sources.some(function (source) { return source && source.id === m.rules[k].sourceId && source.readable && ['SSR', 'SR', 'Bulletin'].indexOf(source.kind) >= 0; }); })) issues.push({ level: importLevel, path: path, msg: 'Unsupported, uncited or unresolved AI scoring rules.' + importNote });
     });
     return issues;
   }
+  function createWorkingPerson(docs, name, bio) {
+    var people = docs && docs['data/people.json'];
+    if (!people || !Array.isArray(people.people) || typeof name !== 'string' ||
+        name !== name.trim() || !E.normName(name) || !E.slug(name) || name.length > 200 ||
+        /[\u0000-\u001f\u007f]/.test(name) || typeof bio !== 'string' || bio.length > 700)
+      throw new Error('Enter a valid competitor name and a biography of at most 700 characters.');
+    if (E.peopleIndex(people).resolve(name).known)
+      throw new Error('This name is already in the competitor directory. Select the existing profile.');
+    var personId = 'v2-' + E.sha256Text(name).slice(0, 24), candidateIndex = E.peopleIndex({
+      people: [{ id: personId, name: name, aliases: [] }]
+    });
+    if (people.people.some(function (person) { return person.id === personId; }))
+      throw new Error('The new competitor identity conflicts with an existing profile.');
+    var referenced = false;
+    function inspect(value, field) {
+      if (typeof value === 'string') {
+        if (value === personId || /^(driver|codriver)$/i.test(field || '') &&
+            candidateIndex.resolve(value).known) referenced = true;
+      } else if (Array.isArray(value)) {
+        value.forEach(function (item) { inspect(item, field); });
+      } else if (value && typeof value === 'object') {
+        Object.keys(value).forEach(function (key) {
+          if (key === personId) referenced = true;
+          inspect(value[key], key);
+        });
+      }
+    }
+    Object.keys(docs).filter(function (path) { return /^data\/seasons\/\d+\//.test(path); })
+      .forEach(function (path) { inspect(docs[path], ''); });
+    if (referenced)
+      throw new Error('This name or identity appears in existing season data. Review its identity in the existing admin before adding it.');
+    var next = clone(docs);
+    next['data/people.json'].people.push({ id: personId, name: name, aliases: [], bio: bio, photo: '', links: {} });
+    next['data/people.json'].people.sort(function (a, b) { return a.name.localeCompare(b.name); });
+    var errors = validateDocuments(next).filter(function (issue) { return issue.level === 'error'; });
+    if (errors.length) throw new Error(errors.map(function (issue) { return issue.path + ': ' + issue.msg; }).join('\n'));
+    return { documents: next, changedPaths: ['data/people.json'], personId: personId };
+  }
+  function updateWorkingPersonIdentity(docs, personId, name, aliases) {
+    var people = docs && docs['data/people.json'];
+    var matches = people && Array.isArray(people.people) ? people.people.filter(function (person) {
+      return person.id === personId;
+    }) : [];
+    function validName(value) {
+      return typeof value === 'string' && value === value.trim() && !!E.normName(value) &&
+        !!E.slug(value) && value.length <= 200 && !/[\u0000-\u001f\u007f]/.test(value);
+    }
+    if (matches.length !== 1 || !validName(name) || !Array.isArray(aliases) ||
+        aliases.some(function (alias) { return !validName(alias); }))
+      throw new Error('Review the competitor name and alternate spellings.');
+    var old = matches[0], allNames = [name].concat(aliases), oldIndex = E.peopleIndex(people);
+    allNames.forEach(function (value) {
+      var existing = oldIndex.resolve(value);
+      if (existing.known && (existing.ambiguous || existing.id !== personId))
+        throw new Error('A name or spelling already belongs to another competitor. Review the identity in the existing admin.');
+    });
+    var next = clone(docs), target = next['data/people.json'].people.filter(function (person) {
+      return person.id === personId;
+    })[0];
+    target.name = name;
+    target.aliases = aliases.slice();
+    var proposedIndex = E.peopleIndex({ people: [target] });
+    if (!proposedIndex.resolve(old.name).known) target.aliases.push(old.name);
+    var newIndex = E.peopleIndex(next['data/people.json']);
+    var changedIdentity = false;
+    function inspect(value, field) {
+      if (typeof value === 'string' && /^(driver|codriver)$/i.test(field || '')) {
+        var before = oldIndex.resolve(value), after = newIndex.resolve(value);
+        if (before.id !== after.id || !!before.known !== !!after.known ||
+            !!before.ambiguous !== !!after.ambiguous) changedIdentity = true;
+      } else if (Array.isArray(value)) {
+        value.forEach(function (item) { inspect(item, field); });
+      } else if (value && typeof value === 'object') {
+        Object.keys(value).forEach(function (key) { inspect(value[key], key); });
+      }
+    }
+    Object.keys(docs).filter(function (path) { return /^data\/seasons\/\d+\//.test(path); })
+      .forEach(function (path) { inspect(docs[path], ''); });
+    if (changedIdentity)
+      throw new Error('This change would alter an existing result or entry identity. Review it in the existing admin.');
+    if (JSON.stringify(target) === JSON.stringify(old)) throw new Error('No competitor name or spelling changed.');
+    var errors = validateDocuments(next).filter(function (issue) { return issue.level === 'error'; });
+    if (errors.length) throw new Error(errors.map(function (issue) { return issue.path + ': ' + issue.msg; }).join('\n'));
+    return { documents: next, changedPaths: ['data/people.json'] };
+  }
+  function confirmWorkingFinality(docs, year, mode, resultId, note) {
+    if (!Number.isInteger(year) || year < 2026 || year > 2100 ||
+        ['nr', 'rs'].indexOf(mode) < 0 || typeof resultId !== 'string' || !resultId ||
+        typeof note !== 'string' || note !== note.trim() || note.length > 800 ||
+        /[\u0000-\u001f\u007f]/.test(note))
+      throw new Error('Review the classification and optional confirmation note.');
+    var next = clone(docs), path = mode === 'nr' ? roundPath(year, resultId) : seasonPath(year);
+    var document = next[path], results = mode === 'nr' ? document ? [document] : [] :
+      document && document.rallyesport && Array.isArray(document.rallyesport.results) ?
+        document.rallyesport.results.filter(function (result) { return result.id === resultId; }) : [];
+    if (results.length !== 1 || results[0].id !== resultId)
+      throw new Error('The classification is missing or ambiguous. Refresh before confirming.');
+    var result = results[0], evidence = 'Confirmed final by the signed-in administrator in v2.' + (note ? ' ' + note : '');
+    var review = { version: 1, confirmedFinal: true, digest: E.currentFinalityDigest(result, mode), evidence: evidence };
+    if (!E.currentFinalityAccepted(Object.assign({}, result, { currentFinalityReview: review }), mode, true))
+      throw new Error('The classification is incomplete or its entry method is missing. Review it before confirming finality.');
+    if (E.currentFinalityAccepted(result, mode, true)) throw new Error('This classification is already confirmed final.');
+    result.currentFinalityReview = review;
+    var errors = validateDocuments(next).filter(function (issue) { return issue.level === 'error'; });
+    if (errors.length) throw new Error(errors.map(function (issue) { return issue.path + ': ' + issue.msg; }).join('\n'));
+    return { documents: next, changedPaths: [path] };
+  }
+  function updateWorkingActiveRally(docs, enabled, name, url) {
+    var site = docs && docs['data/site.json'];
+    if (!site || typeof enabled !== 'boolean' || typeof name !== 'string' ||
+        typeof url !== 'string' || name !== name.trim() || url !== url.trim())
+      throw new Error('Review the active-rally notice and destination.');
+    var existing = site.activeRally;
+    var existingIssues = E.validateActiveRally(existing);
+    if (existingIssues.length) throw new Error(existingIssues.join('\n'));
+    var notice = { enabled: enabled, name: name, url: url,
+      activationId: existing && existing.activationId || 'v2-notice' };
+    var issues = E.validateActiveRally(notice);
+    if (issues.length) throw new Error(issues.join('\n'));
+    if (existing && canonical(notice) === canonical(existing))
+      throw new Error('No active-rally notice changes were made.');
+    var next = clone(docs);
+    next['data/site.json'].activeRally = notice;
+    var errors = validateDocuments(next).filter(function (issue) { return issue.level === 'error'; });
+    if (errors.length) throw new Error(errors.map(function (issue) { return issue.path + ': ' + issue.msg; }).join('\n'));
+    return { documents: next, changedPaths: ['data/site.json'] };
+  }
+  function updateWorkingPersonPhoto(docs, personId, b64) {
+    var people = docs && docs['data/people.json'];
+    var matches = people && Array.isArray(people.people) ? people.people.filter(function (person) {
+      return person.id === personId;
+    }) : [];
+    if (matches.length !== 1 || typeof personId !== 'string' || !/^[a-zA-Z0-9_-]+$/.test(personId) ||
+        b64 !== null && typeof b64 !== 'string')
+      throw new Error('Review the selected competitor photo.');
+    var old = matches[0].photo || '';
+    if (/^db:/.test(old) && old !== 'db:' + personId)
+      throw new Error('This profile uses a shared or unusual photo reference. Manage it in the existing admin.');
+    if (people.people.some(function (person) {
+      return person.id !== personId && person.photo === 'db:' + personId;
+    })) throw new Error('This photo is shared by another profile. Manage it in the existing admin.');
+    if (b64 === null && !old) throw new Error('This competitor has no photo to remove.');
+    if (b64 !== null) {
+      if (b64.length > 349528) throw new Error('Use a valid JPEG no larger than 256 KiB.');
+      var decoded;
+      try { decoded = atob(b64); } catch (error) { throw new Error('The photo encoding is invalid.'); }
+      if (decoded.length < 4 || decoded.length > 256 * 1024 || btoa(decoded) !== b64 ||
+          decoded.charCodeAt(0) !== 255 || decoded.charCodeAt(1) !== 216 ||
+          decoded.charCodeAt(2) !== 255 || decoded.charCodeAt(decoded.length - 2) !== 255 ||
+          decoded.charCodeAt(decoded.length - 1) !== 217)
+        throw new Error('Use a valid JPEG no larger than 256 KiB.');
+    }
+    var next = clone(docs), target = next['data/people.json'].people.filter(function (person) {
+      return person.id === personId;
+    })[0];
+    target.photo = b64 === null ? '' : 'db:' + personId;
+    var changedPaths = JSON.stringify(target) === JSON.stringify(matches[0]) ? [] : ['data/people.json'];
+    var errors = validateDocuments(next).filter(function (issue) { return issue.level === 'error'; });
+    if (errors.length) throw new Error(errors.map(function (issue) { return issue.path + ': ' + issue.msg; }).join('\n'));
+    return { documents: next, changedPaths: changedPaths, photo:
+      b64 !== null ? { id: personId, b64: b64, deleted: false } :
+        old === 'db:' + personId ? { id: personId, deleted: true } : null };
+  }
+  function updateWorkingSiteBasics(docs, patch) {
+    var site = docs && docs['data/site.json'];
+    var fields = ['siteName', 'tagline', 'intro', 'email', 'contactNote'];
+    if (!site || !patch || typeof patch !== 'object' || Array.isArray(patch) ||
+        Object.keys(patch).sort().join(',') !== fields.slice().sort().join(','))
+      throw new Error('Review the site text and contact details.');
+    fields.forEach(function (field) {
+      var value = patch[field], max = field === 'intro' ? 4000 : field === 'contactNote' ? 1000 : 200;
+      if (typeof value !== 'string' || value !== value.trim() || value.length > max ||
+          /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(value))
+        throw new Error('The site text or contact details are invalid.');
+    });
+    if (!patch.siteName) throw new Error('Enter a site name.');
+    if (patch.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(patch.email))
+      throw new Error('Enter a valid contact email address or leave it blank.');
+    var next = clone(docs), target = next['data/site.json'];
+    function assign(object, key, value) {
+      if ((object[key] || '') !== value) object[key] = value;
+    }
+    assign(target, 'siteName', patch.siteName);
+    assign(target, 'tagline', patch.tagline);
+    if ((target.info && target.info.intro || '') !== patch.intro) {
+      target.info = target.info || {};
+      target.info.intro = patch.intro;
+    }
+    if ((target.contact && target.contact.email || '') !== patch.email ||
+        (target.contact && target.contact.note || '') !== patch.contactNote) {
+      target.contact = target.contact || {};
+      assign(target.contact, 'email', patch.email);
+      assign(target.contact, 'note', patch.contactNote);
+    }
+    if (canonical(site) === canonical(target)) throw new Error('No site text or contact details changed.');
+    var errors = validateDocuments(next).filter(function (issue) { return issue.level === 'error'; });
+    if (errors.length) throw new Error(errors.map(function (issue) { return issue.path + ': ' + issue.msg; }).join('\n'));
+    return { documents: next, changedPaths: ['data/site.json'] };
+  }
+  function updateWorkingSiteLink(docs, kind, index, patch) {
+    var site = docs && docs['data/site.json'];
+    if (!site || ['social', 'document'].indexOf(kind) < 0 ||
+        index !== null && (!Number.isInteger(index) || index < 0))
+      throw new Error('Choose a site link to review.');
+    if (kind === 'document' && site.info != null &&
+        (typeof site.info !== 'object' || Array.isArray(site.info)))
+      throw new Error('The site information is invalid and must be repaired in the existing admin.');
+    var rows = kind === 'social' ? site.social : site.info ? site.info.documents : undefined;
+    if (rows !== undefined && !Array.isArray(rows) || index !== null && (!rows || index >= rows.length))
+      throw new Error('The site links changed. Refresh and review again.');
+    if (index !== null && (!rows[index] || typeof rows[index] !== 'object' || Array.isArray(rows[index])))
+      throw new Error('This site link is invalid and must be repaired in the existing admin.');
+    var fields = kind === 'social' ? ['network', 'label', 'url'] : ['title', 'url', 'note'];
+    if (patch === null && index === null || patch !== null &&
+        (!patch || typeof patch !== 'object' || Array.isArray(patch) ||
+          Object.keys(patch).sort().join(',') !== fields.slice().sort().join(',')))
+      throw new Error('Review the site link details.');
+    if (patch !== null) {
+      fields.forEach(function (field) {
+        var value = patch[field], max = field === 'url' ? 2048 : field === 'note' ? 1000 : 200;
+        if (typeof value !== 'string' || value !== value.trim() || value.length > max ||
+            /[\u0000-\u001f\u007f]/.test(value))
+          throw new Error('The site link details are invalid.');
+      });
+      if (kind === 'social' && !patch.network || kind === 'document' && !patch.title)
+        throw new Error('Enter the link network or title.');
+      var previousUrl = index === null ? '' : rows[index].url || '';
+      if (patch.url && patch.url !== previousUrl) {
+        var url;
+        try { url = new URL(patch.url); } catch (error) { throw new Error('Enter a valid HTTP or HTTPS address.'); }
+        if (!/^https?:$/.test(url.protocol) || url.username || url.password)
+          throw new Error('Enter an HTTP or HTTPS address without credentials.');
+      }
+    }
+    var next = clone(docs), target = next['data/site.json'], list;
+    if (kind === 'social') list = target.social = target.social || [];
+    else {
+      target.info = target.info || {};
+      list = target.info.documents = target.info.documents || [];
+    }
+    if (patch === null) list.splice(index, 1);
+    else if (index === null) list.push(clone(patch));
+    else fields.forEach(function (field) {
+      if ((list[index][field] || '') !== patch[field]) list[index][field] = patch[field];
+    });
+    if (canonical(site) === canonical(target)) throw new Error('No site link changes were made.');
+    var errors = validateDocuments(next).filter(function (issue) { return issue.level === 'error'; });
+    if (errors.length) throw new Error(errors.map(function (issue) { return issue.path + ': ' + issue.msg; }).join('\n'));
+    return { documents: next, changedPaths: ['data/site.json'] };
+  }
   function projectPublic(value, people) {
+    if (value.simpleScoring !== undefined && E.validateSimpleScoring(value.simpleScoring).length)
+      throw new Error('The simple points profile is invalid and cannot be projected.');
+    if (Object.prototype.hasOwnProperty.call(value, '_preparedWorksheet') ||
+      (((value.rallyesport || {}).results) || []).some(function (item) {
+        return Object.prototype.hasOwnProperty.call(item, '_preparedWorksheet');
+      })) throw new Error('An unreviewed preparation worksheet cannot be projected publicly.');
     var result = clone(value);
+    if (nrRulesReviewRequired(value)) result.nrPointsUnconfigured = true;
+    else delete result.nrPointsUnconfigured;
     if (value._aiImport && Array.isArray(value.entries)) result.finalityUnclear = E.sourceFinality(value, 'nr') === 'unclear';
     if (Array.isArray(value.entries) && Object.prototype.hasOwnProperty.call(value, 'currentFinalityReview')) {
       if (E.currentFinalityAccepted(value, 'nr', true)) result.currentFinalityReview = {
@@ -375,6 +1307,7 @@
       });
     }
     delete result._aiImport;
+    delete result._nrRulesReview;
     return result;
   }
   function plan(payload, docs, choices, approvals) {
@@ -520,7 +1453,8 @@
   function model(docs, year) {
     var s = docs[seasonPath(year)], rounds = {};
     (s.rounds || []).forEach(function (r) { if (r.results && docs[roundPath(year, r.id)]) rounds[r.id] = docs[roundPath(year, r.id)]; });
-    return E.buildSeason({ season: s, rounds: rounds, people: docs['data/people.json'] });
+    return E.buildSeason({ season: s, rounds: rounds, people: docs['data/people.json'],
+      nrPointsUnconfigured: nrRulesReviewRequired(s) });
   }
   function prompt(context, phase, errors) {
     return [
@@ -541,7 +1475,21 @@
       'Versioned contract and exact nested schema:\n' + JSON.stringify(CONTRACT, null, 2)
     ].filter(Boolean).join('\n\n');
   }
-  var api = { entryContractVersion: 2, contract: CONTRACT, policy: POLICY, parse: parse, assess: assess, identities: identities, plan: plan,
+  var api = { entryContractVersion: 2, preparationContractVersion: 1, preparationPath: PREPARATION_PATH,
+    createEmptySeason: createEmptySeason,
+    createWorkingPerson: createWorkingPerson, updateWorkingPersonIdentity: updateWorkingPersonIdentity,
+    confirmWorkingFinality: confirmWorkingFinality, updateWorkingActiveRally: updateWorkingActiveRally,
+    updateWorkingPersonPhoto: updateWorkingPersonPhoto,
+    updateWorkingSiteBasics: updateWorkingSiteBasics, updateWorkingSiteLink: updateWorkingSiteLink,
+    validatePreparation: validatePreparation, applyPreparationSimpleScoring: applyPreparationSimpleScoring,
+    applyPreparationClasses: applyPreparationClasses,
+    createPreparationCalendarWorksheet: createPreparationCalendarWorksheet,
+    updateWorkingCalendarEvent: updateWorkingCalendarEvent,
+    preparationWorksheet: preparationWorksheet, acceptPreparationWorksheet: acceptPreparationWorksheet,
+    materializePreparationWorksheet: materializePreparationWorksheet,
+    preparationCatalog: preparationCatalog, preparationScope: preparationScope, preparationSourceId: preparationSourceId,
+    nrRulesReviewRequired: nrRulesReviewRequired, confirmSupportedNrRules: confirmSupportedNrRules,
+    contract: CONTRACT, policy: POLICY, parse: parse, assess: assess, identities: identities, plan: plan,
     prompt: prompt, canonical: canonical, signature: signature, validateDocuments: validateDocuments,
     projectPublic: projectPublic, bytes: bytes, schemaErrors: schemaErrors, needsFinalityReview: needsFinalityReview,
     keepNrComparisonOnFinalReplacement: keepNrComparisonOnFinalReplacement };

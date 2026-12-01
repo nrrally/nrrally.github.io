@@ -126,6 +126,11 @@ h3 { font-size: 16px; font-weight: 750; }
 .card h3 + p { margin-top: 6px; }
 .card-link { text-decoration: none; display: block; transition: transform .15s ease, border-color .15s ease; }
 .card-link:hover { transform: translateY(-2px); border-color: var(--line-2); color: inherit; }
+.public-explorer { margin-bottom: 18px; }
+.public-explorer p { margin: 6px 0 12px; }
+.public-explorer label { display: block; font-weight: 650; }
+.public-explorer select { max-width: 100%; margin-top: 5px; padding: 8px; border: 1px solid var(--line-2); border-radius: 10px; background: var(--surface); color: var(--ink); }
+.public-explorer-actions:not([hidden]) { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
 
 /* hero */
 .hero { --hero-bg: var(--surface); --hero-ink: var(--ink); --hero-muted: var(--ink-2); --hero-accent: var(--accent); position: relative; isolation: isolate; border-radius: 16px; overflow: hidden; padding: 36px 32px; background: var(--hero-bg); color: var(--hero-ink); box-shadow: var(--shadow); border: 1px solid var(--line); border-inline-start: 4px solid var(--race-red); }

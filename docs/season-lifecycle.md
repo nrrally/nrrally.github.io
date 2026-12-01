@@ -34,9 +34,10 @@ may later break; keep authorized private source files, not downloaded PDFs in Gi
    it includes unpublished changes. Maintain the separate full-recovery package described
    in [recovery.md](recovery.md#5-private-recovery-package). Do not do a live export merely
    to develop or test the code.
-3. Review points scales, class-only exclusion, class descriptions, minimum starts,
-   crew-role credit, aggregation/countback and DNF/DNS policy. Use the capability table,
-   not just numeric comparison. Stop results publication if a governing policy is unsupported.
+3. Review supplied points scales, classes and any other applicable scoring policy.
+   Use the capability table, not just numeric comparison. Keep points and standings
+   unavailable if the governing policy is unknown or unsupported; an otherwise valid
+   classification can still be published without them.
    The admin's new-season action copies NR settings as placeholders, but does not copy
    RallyeSport events, classifications, scoring rules or membership decisions. Add new-year
    RS data only from its own sources; until its applicable RS rules are reviewed and supported,
@@ -63,12 +64,15 @@ documents and notes, empty driver/co-driver classMaps, and MSA settings with a l
 no URL/date/confirmed rounds. It does not copy results, entry lists or `_aiImport` approval.
 Shared person profiles remain available across seasons, but do not become entrants.
 
-The admin now explicitly warns that copied settings are placeholders. **Manual creation
-has no persisted annual-rule approval flag** and cannot prove you read the SSRs. Verification
-is a mandatory operational step before publication; AI-imported rules have an additional
-signature/evidence gate. Do not mistake that distinction for automatically approved rules.
-If actual regulations are not available, do not claim verified scales/class descriptions
-or publish classifications using unverified policies. Keep any preparatory draft private.
+The admin warns that copied settings are placeholders. Manual confirmation of a
+supported existing policy or a reviewed `simple-v1` profile is possible without AI
+Import. Do not claim copied or unknown rules are verified. If scoring is not
+configured, publish only the valid classification with points unavailable.
+AI-imported rules retain their separate signature/evidence checks. For a later
+season, a stale or unsupported import review is retained and warned about rather
+than blocking an otherwise valid classification; it does not approve points.
+A valid reviewed simple-points profile is an independent scoring choice.
+Existing later NR-only seasons do not require a RallyeSport record for v2 editing.
 
 After Create season, the app opens **Events & calendar**:
 

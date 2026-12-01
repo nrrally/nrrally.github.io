@@ -1,0 +1,23 @@
+{
+  "name": "nrrally-v2",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "npm run build:admin && npm run build:public",
+    "build:admin": "parcel build admin.html --dist-dir ../assets/admin-v2 --public-url ./ --no-source-maps --no-cache --no-autoinstall",
+    "build:public": "parcel build src/public-main.tsx --dist-dir ../assets/public-v2 --public-url /assets/public-v2/ --no-source-maps --no-content-hash --no-cache --no-autoinstall",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "react": "19.1.1",
+    "react-dom": "19.1.1"
+  },
+  "devDependencies": {
+    "@parcel/config-default": "2.15.4",
+    "@types/react": "19.1.10",
+    "@types/react-dom": "19.1.7",
+    "parcel": "2.15.4",
+    "typescript": "5.8.3"
+  }
+}

@@ -1,4 +1,5 @@
 const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { test } = require('node:test');
@@ -29,7 +30,14 @@ test('homepage WebSite microdata names the existing site without executable mark
   assert.match(html, /<meta itemprop="name" content="Northern Regions Rally">/);
   assert.match(html, /<link itemprop="url" rel="canonical" href="https:\/\/nrrally.co.za\/">/);
   assert.doesNotMatch(html, /application\/ld\+json|schema.org\/Organization|alternateName/);
-  assert.match(html, /script-src 'self' https:\/\/www.googletagmanager.com;/);
+  const policy = html.match(/<meta http-equiv="Content-Security-Policy" content="([^"]+)">/)[1];
+  const scripts = policy.match(/(?:^|;)\s*script-src ([^;]+);/)[1];
+  assert.match(scripts, /'self' https:\/\/www.googletagmanager.com/);
+  assert.doesNotMatch(scripts, /'unsafe-inline'|'unsafe-eval'/);
+  const inline = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)];
+  assert.equal(inline.length, 1);
+  const hash = crypto.createHash('sha256').update(inline[0][1].replace(/\r\n?/g, '\n')).digest('base64');
+  assert.ok(scripts.includes("'sha256-" + hash + "'"), 'theme script is allowed by its exact CSP hash');
   assert.match(html, /Independent rally archive/);
 });
 
