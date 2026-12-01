@@ -17,6 +17,8 @@ Set `NRR_PLAYWRIGHT_PATH` and `NRR_BROWSER_PATH` to an external Playwright
 installation and browser executable so the public browser check is not skipped.
 It checks that crew/scoring labels and printed-class notes remain visually
 separated at desktop and mobile widths using synthetic classifications.
+It also verifies the homepage grid, navigation sizing, hero and champion-card
+contrast so the shared public component styles cannot silently go missing.
 For the packaged authenticated-host smoke test, set `PLAYWRIGHT_MODULE`,
 `PLAYWRIGHT_EXECUTABLE_PATH` and `NRR_V2_SMOKE_ONLY=1`, then run
 `node tools/tests/admin-access-e2e.js`. The synthetic fixtures include a working

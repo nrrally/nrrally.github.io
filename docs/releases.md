@@ -31,6 +31,32 @@ Do not put private History identifiers, account identities, property IDs or back
 This is a human/agent release invariant, not a pre-push hook or CI gate. A failed check
 must be addressed; there is no automation that can infer approvals or certify private recovery.
 
+## V2 public layout hotfix (authorized code release)
+
+The deployed v2 public entry omitted the shared public component stylesheet and
+its navigation inherited a column layout, leaving cards, calendar and controls
+misplaced. This hotfix loads the existing shared stylesheet before the v2
+styles, restores horizontal wrapping navigation and retains the champion card's
+contrast. Five shells coordinate cache version `v2-2`. No scoring, data,
+Firebase, provider configuration, guide edition or admin workflow changes; no
+data migration is required. The user explicitly authorized this hotfix's push to
+`origin/main`, based on `81cbd13d582a1bcd98d7e70fcf3a1dd37bc6520b`, and Pages
+deployment. This does not authorize Firebase data writes, provider changes or a PR.
+Rollback requires separate authorization and must revert the shell, v2 CSS and
+coordinated cache versions together; reverting to the base restores the known
+homepage defect. Existing tabs must reload to obtain new assets.
+
+The packaged public browser regression checks homepage grid, hero, navigation
+and champion contrast along with existing desktop/mobile, theme and route
+coverage. Synthetic SEO, public display, analytics and guide tests, the synthetic
+admin-host smoke, rally-notice and analytics browser regressions, and type-check
+passed. Desktop and mobile views were also inspected with the existing published
+data and locally substituted candidate assets. The existing protected pre-v2
+backup's checksum and fresh double-captured read-only Firestore inventory
+matched; no new export or Firebase write was made. Pages deployment and live
+visual verification remain pending until deployment; signed-in live admin
+acceptance is outside this approval.
+
 ## V2 public and admin integration (authorized code release)
 
 - **Scope and destination:** The user requested the complete v2 live test and
@@ -87,6 +113,9 @@ must be addressed; there is no automation that can infer approvals or certify pr
   before release. Real admin sign-in and user-operated acceptance remain
   outstanding. The actual deployment SHA and outcome must be verified
   separately; this record is not proof of deployment.
+
+The v2 integration was deployed at commit `81cbd13d582a1bcd98d7e70fcf3a1dd37bc6520b`
+by [Pages run 46553594623](https://github.com/nrrally/nrrally.github.io/actions/runs/46553594623).
 
 ## Northern Regions logo favicon (authorized main release)
 

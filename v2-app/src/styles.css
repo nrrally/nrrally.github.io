@@ -200,7 +200,7 @@ tbody tr:hover { background: var(--cp-accent-soft); }
   color: var(--cp-text-muted); border-top: 1px solid var(--cp-border); }
 .site-disclosure a { color: var(--cp-link); }
 .public-preview-main > .notice { margin-bottom: 1rem; }
-.public-preview-controls { display: flex; flex-wrap: wrap; align-items: end; gap: .75rem;
+.public-preview-controls { display: flex; flex-direction: row; flex-wrap: wrap; align-items: end; gap: .75rem;
   max-width: 104rem; margin: 0 auto; padding: 1rem clamp(1rem, 3vw, 2.5rem); }
 .public-preview-controls label { display: flex; flex: 1 1 15rem; flex-direction: column; font-weight: 650; }
 .public-preview-error { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem; }
@@ -275,6 +275,8 @@ body.rally-notice-open { overflow: hidden; }
 .public-preview .avatar.ph { display: grid; place-items: center; color: var(--cp-accent-fg); background: var(--cp-accent); }
 .public-bio { white-space: pre-wrap; }
 .public-components .table-wrap { max-width: 100%; overflow-x: auto; margin: .8rem 0; }
+.public-components .champ { background: var(--hero-bg); color: var(--hero-ink); }
+.public-components .champ a { color: var(--hero-ink); }
 .public-components .result-crew-role { display: flex; align-items: baseline; justify-content: space-between; gap: .5rem; }
 .public-components .result-role-status { color: var(--cp-text-muted); white-space: nowrap; }
 .public-components .result-stagecount-source, .public-components .result-printed-class,

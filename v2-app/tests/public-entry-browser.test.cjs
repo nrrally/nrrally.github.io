@@ -107,6 +107,34 @@ test('static public entry preserves notices, disclosures and sanitized analytics
     assert.ok(classSeparated, `Printed-class note runs into the class at ${width}px`);
   }
   await page.setViewportSize({ width: 1280, height: 720 });
+  await page.goto(`${origin}/index.html#/2026/?competition=nr`);
+  await page.locator('.public-components .champ').waitFor();
+  const homepageLayout = await page.evaluate(() => {
+    const nav = document.querySelector('.public-preview-controls');
+    const grid = document.querySelector('.public-components .grid-3');
+    const heroStats = document.querySelector('.public-components .hero-stats');
+    const hero = document.querySelector('.public-components .hero');
+    const champion = document.querySelector('.public-components .champ');
+    return {
+      navDirection: getComputedStyle(nav).flexDirection,
+      navHeight: nav.getBoundingClientRect().height,
+      gridDisplay: getComputedStyle(grid).display,
+      gridColumns: getComputedStyle(grid).gridTemplateColumns.split(' ').length,
+      statsDisplay: getComputedStyle(heroStats).display,
+      heroBorder: getComputedStyle(hero).borderLeftWidth,
+      championBackground: getComputedStyle(champion).backgroundColor,
+      championLink: getComputedStyle(champion.querySelector('a')).color
+    };
+  });
+  assert.equal(homepageLayout.navDirection, 'row');
+  assert.ok(homepageLayout.navHeight < 200, 'Desktop navigation should not occupy most of the viewport');
+  assert.equal(homepageLayout.gridDisplay, 'grid');
+  assert.ok(homepageLayout.gridColumns > 1, 'Championship cards should use desktop columns');
+  assert.equal(homepageLayout.statsDisplay, 'flex');
+  assert.notEqual(homepageLayout.heroBorder, '0px');
+  assert.notEqual(homepageLayout.championBackground, homepageLayout.championLink);
+  await page.goto(`${origin}/index.html?scoutTheme=dark#/2026/round/R1/classification?competition=nr&private=example`);
+  await page.getByRole('region', { name: 'Classification table' }).waitFor();
   const nav = page.getByRole('navigation', { name: 'Public navigation' });
   assert.equal(await page.locator('#competitionBtn option[value="nr"]').textContent(), 'Northern Regions Rally');
   assert.equal(await nav.getByRole('button', { name: 'Rounds', exact: true }).getAttribute('aria-current'), 'page');
@@ -183,7 +211,7 @@ test('static public entry preserves notices, disclosures and sanitized analytics
   await page.goto(`${origin}/index.html#/2027/rallyesport/rs-r2-classification/classification?competition=rs`);
   await page.getByRole('region', { name: 'Classification table' }).waitFor();
   const futureResult = await page.locator('main').innerText();
-  assert.match(futureResult, /Championship status unavailable/);
+  assert.match(futureResult, /Championship status unavailable/i);
   assert.match(futureResult, /Championship round count unavailable/);
   assert.doesNotMatch(futureResult, /RS0 · Non-Scoring|15 starters|no separate overall points/i);
   await page.goto(`${origin}/index.html#/2027/crews?competition=rs`);
