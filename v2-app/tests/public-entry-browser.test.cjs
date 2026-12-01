@@ -28,6 +28,10 @@ test('static public entry preserves notices, disclosures and sanitized analytics
   documents.site.seasons.push({ year: 2027, label: 'Synthetic 2027' });
   documents.season_2027 = { season: AI.projectPublic(future, f.people), rounds: { R1: structuredClone(raw) } };
   documents.site.analytics = { enabled: true, measurementId: id };
+  documents.site.social = [
+    { network: 'website', label: 'Synthetic site', url: 'https://example.com' },
+    { network: 'website', label: 'Unsafe link', url: 'javascript:alert(1)' }
+  ];
   documents.site.activeRally = { enabled: true, name: 'Synthetic Rally',
     url: 'https://nrcsa.co.za/events/test', activationId: 'synthetic-activation-1' };
   const candidate = path.resolve(__dirname, '../..');
@@ -136,8 +140,10 @@ test('static public entry preserves notices, disclosures and sanitized analytics
   await page.goto(`${origin}/index.html?scoutTheme=dark#/2026/round/R1/classification?competition=nr&private=example`);
   await page.getByRole('region', { name: 'Classification table' }).waitFor();
   const nav = page.getByRole('navigation', { name: 'Public navigation' });
-  assert.equal(await page.locator('#competitionBtn option[value="nr"]').textContent(), 'Northern Regions Rally');
-  assert.equal(await nav.getByRole('button', { name: 'Rounds', exact: true }).getAttribute('aria-current'), 'page');
+  assert.equal(await page.locator('#competitionBtn').getAttribute('aria-checked'), 'false');
+  assert.equal(await nav.getByRole('link', { name: 'Rounds & graphs', exact: true }).getAttribute('aria-current'), 'page');
+  assert.equal(await nav.getByRole('link', { name: 'Rounds & graphs', exact: true }).getAttribute('href'),
+    '#/2026/rounds?competition=nr');
   assert.equal(await page.locator('main nav[aria-label="Public navigation"]').count(), 0);
   const address = page.url();
   await page.getByRole('link', { name: 'Skip to content' }).focus();
@@ -147,7 +153,9 @@ test('static public entry preserves notices, disclosures and sanitized analytics
   await page.waitForFunction(() => window.syntheticPreinit && window.dataLayer.some(item => item[0] === 'event'));
   assert.equal(await page.locator('html').getAttribute('data-theme'), 'dark');
   assert.equal(await page.locator('.rally-reminder').count(), 1);
-  assert.equal(await page.getByRole('link', { name: 'Privacy & analytics', exact: true }).getAttribute('href'), '/privacy.html');
+  assert.equal(await page.locator('footer').getByRole('link', { name: 'Privacy & analytics', exact: true }).getAttribute('href'), '/privacy.html');
+  assert.equal(await page.locator('footer').getByRole('link', { name: 'Synthetic site' }).getAttribute('href'), 'https://example.com');
+  assert.equal(await page.locator('footer').getByRole('link', { name: 'Unsafe link' }).count(), 0);
   assert.equal(await page.getByRole('link', { name: 'Admin sign-in', exact: true }).getAttribute('href'), '/admin/');
   assert.equal(await page.getByRole('link', { name: 'Classic site', exact: true }).getAttribute('href'),
     '/legacy.html#/2026/round/R1/classification?competition=nr&private=example');
@@ -169,9 +177,28 @@ test('static public entry preserves notices, disclosures and sanitized analytics
     await page.goto(`${origin}/index.html#/2026/${route}`);
     await page.getByRole('heading', { name: label, exact: true }).first().waitFor();
   }
+  await page.locator('.public-components .chart').first().waitFor();
+  await page.evaluate(() => { window.syntheticProfileChart = document.querySelector('.public-components .chart'); });
+  for (const width of [1280, 390]) {
+    await page.setViewportSize({ width, height: 900 });
+    await page.waitForFunction(() => {
+      const chart = document.querySelector('.public-components .chart');
+      const svg = chart?.querySelector('svg');
+      return svg && Math.abs(svg.viewBox.baseVal.width - Math.max(300, Math.round(chart.clientWidth))) <= 1;
+    });
+    assert.equal(await page.evaluate(() => window.syntheticProfileChart === document.querySelector('.public-components .chart')), true);
+  }
+  await page.setViewportSize({ width: 1280, height: 720 });
   await page.goto(`${origin}/index.html#/2026/rallyesport/rs-r2-classification/graph?cars=1,2`);
   await page.locator('.graph-layout svg').first().waitFor();
   assert.equal(await page.locator('.car-btn[aria-pressed="true"]').count(), 2);
+  const classicPalette = require('../../assets/public-graph.js').palette;
+  assert.ok(await page.locator(`.graph-layout svg [stroke="${classicPalette[0]}"]`).count() > 0);
+  for (const metric of ['gap', 'cpos', 'cgap', 'loss', 'spos', 'pos']) {
+    await page.locator(`[data-metric="${metric}"]`).click();
+    await page.locator(`[data-metric="${metric}"].on`).waitFor();
+    await page.locator('.graph-layout svg').first().waitFor();
+  }
   await page.getByRole('button', { name: 'Clear', exact: true }).click();
   await page.waitForFunction(() => document.querySelectorAll('.car-btn[aria-pressed="true"]').length === 0);
   assert.equal(await page.locator('.car-btn[aria-pressed="true"]').count(), 0);
@@ -180,16 +207,15 @@ test('static public entry preserves notices, disclosures and sanitized analytics
   assert.equal(await page.locator('.car-btn[aria-pressed="true"]').count(), 1);
   await page.goto(`${origin}/index.html#/2026/rounds?competition=nr`);
   await page.getByRole('heading', { name: 'Rounds & stage graphs' }).waitFor();
-  await page.getByLabel('Published competition').selectOption('rs');
+  await page.getByLabel('Published competition').click();
   await page.getByRole('dialog').getByRole('heading', { name: 'Welcome to RallyeSport' }).waitFor();
   await page.getByRole('dialog').getByRole('button', { name: 'Continue' }).click();
   await page.reload();
   await page.getByRole('heading', { name: 'Rounds & stage graphs' }).waitFor();
   assert.equal(await page.locator('html').getAttribute('data-theme'), 'light');
-  assert.equal(await page.getByLabel('Published competition').inputValue(), 'rs');
-  await nav.getByRole('button', { name: 'RallyeSport tables' }).click();
+  assert.equal(await page.getByLabel('Published competition').getAttribute('aria-checked'), 'true');
+  await page.locator('footer').getByRole('link', { name: 'RallyeSport', exact: true }).click();
   await page.getByRole('heading', { name: 'RallyeSport tables', exact: true }).waitFor();
-  assert.equal(await nav.getByRole('button', { name: 'RallyeSport tables' }).getAttribute('aria-current'), 'page');
   await page.goto(`${origin}/index.html#/2027/round/R1/classification?competition=nr`);
   await page.getByRole('region', { name: 'Classification table' }).waitFor();
   await page.getByText('Points unavailable', { exact: true }).first().waitFor();
@@ -237,20 +263,45 @@ test('static public entry preserves notices, disclosures and sanitized analytics
       await page.setViewportSize({ width, height: 900 });
       for (const competition of ['nr', 'rs']) {
         await page.goto(`${origin}/index.html#/2026/?competition=${competition}`);
-        const responsiveNav = page.getByRole('navigation', { name: 'Public navigation' });
-        await responsiveNav.getByRole('button', { name: 'Rounds', exact: true }).focus();
+        const responsiveNav = page.locator('#publicNav');
+        if (width <= 1200) await page.getByRole('button', { name: 'Main menu' }).click();
+        await responsiveNav.getByRole('link', { name: 'Rounds & graphs', exact: true }).focus();
         await page.keyboard.press('Enter');
         await page.getByRole('heading', { name: 'Rounds & stage graphs' }).waitFor();
-        assert.equal(await responsiveNav.getByRole('button', { name: 'Rounds', exact: true })
+        assert.equal(await responsiveNav.locator('a').filter({ hasText: 'Rounds & graphs' })
           .getAttribute('aria-current'), 'page');
-        assert.equal(await page.getByLabel('Published competition').inputValue(), competition);
+        assert.equal(await page.getByLabel('Published competition').getAttribute('aria-checked'), String(competition === 'rs'));
         assert.equal(await page.locator('html').getAttribute('data-theme'), theme);
         assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
           `Public ${competition} navigation overflows at ${width}px in ${theme} theme`);
       }
     }
   }
+  await page.setViewportSize({ width: 390, height: 900 });
+  await page.goto(`${origin}/index.html#/2026/rounds?competition=nr`);
+  const menu = page.getByRole('button', { name: 'Main menu' });
+  await page.getByRole('heading', { name: 'Rounds & stage graphs' }).waitFor();
+  await menu.click();
+  await page.locator('#publicNav').getByRole('link', { name: 'Home', exact: true }).focus();
+  await page.keyboard.press('Escape');
+  assert.equal(await menu.getAttribute('aria-expanded'), 'false');
+  assert.equal(await menu.evaluate(element => element === document.activeElement), true);
+  await menu.click();
+  await page.getByRole('heading', { name: 'Rounds & stage graphs' }).click();
+  assert.equal(await menu.getAttribute('aria-expanded'), 'false');
+  const seasons = documents.site.seasons;
+  documents.site.seasons = seasons.filter(item => item.year === 2026);
+  await page.goto(`${origin}/index.html#/2026/?competition=nr`);
+  await page.reload();
+  await page.locator('.season-pill').waitFor();
+  assert.equal(await page.locator('.season-pill').innerText(), '2026');
+  assert.equal(await page.getByLabel('Published season').count(), 0);
+  documents.site.seasons = seasons;
   await page.setViewportSize({ width: 1280, height: 720 });
+  await page.goto(`${origin}/index.html#/getting-started/crew?competition=nr`);
+  await page.reload();
+  await page.getByLabel('Published season').waitFor();
+  await page.waitForFunction(() => document.activeElement?.id === 'guide-crew');
   raw.entries.forEach(entry => {
     entry.times = entry.times.map(() => null);
     entry.stagePos = entry.stagePos.map(() => null);
@@ -300,7 +351,7 @@ test('static public entry preserves notices, disclosures and sanitized analytics
   assert.equal(await slowPage.locator('.results-loader-wheel').first()
     .evaluate(element => getComputedStyle(element).animationPlayState), 'paused');
   await slowPage.locator('#results-loader').waitFor({ state: 'detached' });
-  await slowPage.getByRole('button', { name: 'Crews', exact: true }).click();
+  await slowPage.getByRole('link', { name: 'Crews', exact: true }).click();
   await slowPage.getByRole('region', { name: 'Crews table' }).waitFor();
   assert.equal(await slowPage.locator('#results-loader').count(), 0);
   const reduced = await browser.newContext({ reducedMotion: 'reduce' });

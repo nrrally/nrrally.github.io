@@ -154,24 +154,10 @@ async function main() {
     for (const competition of ['nr', 'rs']) {
       await page.goto(base + '/legacy.html#/2026/?competition=' + competition);
       await page.reload();
-      const chooser = page.locator('#publicExplorerRound');
-      await chooser.waitFor();
-      const action = page.locator('.public-explorer-actions');
-      assert.equal(await action.isVisible(), false);
-      const option = chooser.locator('option').nth(1);
-      await chooser.selectOption(await option.getAttribute('value'));
-      assert.equal(await action.isVisible(), true);
-      const classification = action.getByRole('link', { name: 'Classification', exact: true });
-      const graph = action.getByRole('link', { name: 'Stage graph', exact: true });
-      assert.match(await classification.getAttribute('href'),
-        competition === 'nr' ? /^#\/2026\/round\/R1\/classification\?/ : /^#\/2026\/rallyesport\/[^/]+\/classification\?/);
-      assert.ok((await graph.getAttribute('href')).includes('competition=' + competition));
-      await chooser.selectOption('');
-      assert.equal(await action.isVisible(), false);
-      await chooser.selectOption(await option.getAttribute('value'));
-      await classification.click();
-      await page.getByRole('region', { name: 'Classification table' }).waitFor();
-      assert.ok(page.url().includes('competition=' + competition));
+      await page.locator('.hero').waitFor();
+      assert.equal(await page.locator('#publicExplorerRound').count(), 0);
+      await nav().getByRole('link', { name: 'Rounds & graphs' }).click();
+      await page.getByRole('heading', { name: 'Rounds & stage graphs' }).waitFor();
     }
     await page.goto(base + '/legacy.html#/?competition=nr'); await nav().waitFor();
     await nav().getByRole('link', { name: 'Standings', exact: true }).focus();

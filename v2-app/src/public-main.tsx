@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import PublishedPublic from './PublishedPublic';
-import './styles.css';
+import './public.css';
 
 function Root() {
   const [hash, setHash] = useState(window.location.hash);

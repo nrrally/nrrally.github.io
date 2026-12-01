@@ -31,6 +31,44 @@ Do not put private History identifiers, account identities, property IDs or back
 This is a human/agent release invariant, not a pre-push hook or CI gate. A failed check
 must be addressed; there is no automation that can infer approvals or certify private recovery.
 
+## Public visual parity (authorized code release)
+
+The v2 public entry now uses a narrow public stylesheet rather than the admin's
+global styles. It restores the classic responsive header, link-based menu, footer
+and graph colours, removes the unrequested Home results explorer in both renderers, and
+uses the classic responsive chart sizing on profiles. Guide section focus is
+restored when its links are rebuilt after context loading. Results remain
+available through rounds navigation; Sources and RallyeSport tables remain in
+the footer. The shared rally notice stylesheet is loaded explicitly. Five shells
+coordinate cache version `v2-3`; old tabs must reload. No scoring, data schema,
+guide reference edition, Firebase data, provider configuration or admin workflow
+changes are intended, and no data migration is required.
+
+The user authorized a code-only push to `origin/main` and Pages when the visual
+audit and fixes are complete. This does not authorize Firebase data changes,
+provider or rules changes, or a PR. The reviewed base was
+`9ec15983d67ca45435328083f6b186dc8e3ab10f`; recheck before any push.
+Rollback requires separate authorization and must revert the coordinated shell,
+public assets and classic graph changes together. The prior base has the known
+public styling regressions. The user separately approved a read-only protected
+Firestore backup; its checksum and two independently captured inventories
+matched. It does not replace the other private recovery artifacts that Git
+cannot contain. No Firebase data was changed.
+
+The public build and type-check, packaged public browser regression, classic
+navigation browser regression, synthetic admin-host smoke and 64 synthetic public
+display, wording and SEO tests passed. Local candidate and classic views using anonymous published data
+were compared at 1440px and 390px in both themes for NR/RS Home, standings
+including co-drivers and NR1, rounds, results graphs, classifications and stage
+times, RallyeSport tables and event, crews and profiles, information, sources
+and guide. The reported NR1 and iCAM routes were included; guide section focus
+and the unchanged privacy and disclaimer pages were inspected. The overview
+comparisons covered the upper portions of each page, with selected full-page and
+interaction checks; they do not establish exhaustive coverage of every record,
+filter, viewport, browser or historical season. Provider writes and analytics
+traffic were blocked. Deployment, real sign-in and live post-release behavior
+have not yet been verified.
+
 ## V2 public layout hotfix (authorized code release)
 
 The deployed v2 public entry omitted the shared public component stylesheet and
@@ -53,9 +91,14 @@ admin-host smoke, rally-notice and analytics browser regressions, and type-check
 passed. Desktop and mobile views were also inspected with the existing published
 data and locally substituted candidate assets. The existing protected pre-v2
 backup's checksum and fresh double-captured read-only Firestore inventory
-matched; no new export or Firebase write was made. Pages deployment and live
-visual verification remain pending until deployment; signed-in live admin
-acceptance is outside this approval.
+matched; no new export or Firebase write was made.
+
+After deployment, [Pages run 46579639093](https://github.com/nrrally/nrrally.github.io/actions/runs/46579639093)
+succeeded for commit `9ec15983d67ca45435328083f6b186dc8e3ab10f`. The canonical
+public, admin and legal shells and styles matched the reviewed assets; the live
+homepage was visually inspected at desktop and mobile widths in light and dark
+themes. Representative public routes and the admin sign-in entry loaded.
+Signed-in live admin acceptance remains unverified.
 
 ## V2 public and admin integration (authorized code release)
 

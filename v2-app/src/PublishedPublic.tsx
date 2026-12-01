@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useState } from 'react';
 import '../../assets/getting-started.js';
-import { activeNotice, graphSession, navigationPath, page, profile, reader } from './published-page.cjs';
+import { activeNotice, graphSession, navigationPath, page, profile, reader, socialIcon } from './published-page.cjs';
 import type { PublishedContext, PublishedRoute, PublishedSeason } from './published-page.cjs';
 import { Notice } from './ui';
 
@@ -115,6 +115,23 @@ function readError(value: unknown, fallback: string): { message: string; kind: '
 export default function PublishedPublic({ hash, rootRoutes = false }: { hash: string; rootRoutes?: boolean }) {
   const parsed = useMemo(() => routeFor(hash, rootRoutes), [hash, rootRoutes]);
   const [context, setContext] = useState<PublishedContext | null>(null);
+  const [menuOpen, setMenuOpen] = useState(false);
+  useEffect(() => {
+    if (!menuOpen) return;
+    const keydown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setMenuOpen(false);
+        document.querySelector<HTMLButtonElement>('.v2-public-header .nav-toggle')?.focus();
+      }
+    };
+    const outside = (event: MouseEvent) => {
+      if (event.target instanceof Node && !document.querySelector('.v2-public-header')?.contains(event.target))
+        setMenuOpen(false);
+    };
+    document.addEventListener('keydown', keydown);
+    document.addEventListener('click', outside);
+    return () => { document.removeEventListener('keydown', keydown); document.removeEventListener('click', outside); };
+  }, [menuOpen]);
   const [loaded, setLoaded] = useState<{ year: number; season: PublishedSeason } | null>(null);
   const [error, setError] = useState<ReturnType<typeof readError> | null>(null);
   const [profileData, setProfileData] = useState<{
@@ -195,7 +212,7 @@ export default function PublishedPublic({ hash, rootRoutes = false }: { hash: st
   } else if (parsed.route?.kind === 'person' && profileData?.key === profileKey) {
     try {
       const result = profile(profileData.seasons, parsed.mode, parsed.route.id, person, profileData.photo,
-        Math.max(300, Math.min(960, window.innerWidth - 80)));
+        graph);
       html = localLinks(result.html, year, parsed.mode, rootRoutes); title = result.title;
     } catch (value) {
       title = value instanceof Error ? value.message : 'This published profile is unavailable.';
@@ -219,7 +236,7 @@ export default function PublishedPublic({ hash, rootRoutes = false }: { hash: st
       if (element) { element.scrollIntoView(); element.focus({ preventScroll: true }); }
     });
     return () => cancelAnimationFrame(frame);
-  }, [hash, parsed]);
+  }, [hash, parsed, html]);
   useEffect(() => {
     if (!rootRoutes || !html || !title) return;
     document.title = title + ' — ' + (context?.site.siteName || 'Northern Regions Rally') +
@@ -230,30 +247,13 @@ export default function PublishedPublic({ hash, rootRoutes = false }: { hash: st
     window.NRAnalytics?.page(parsed.route ? parsed.analyticsParts : ['__excluded__'], year, hash);
   }, [rootRoutes, hash, year, context, error, parsed]);
   useLayoutEffect(() => {
-    if (!html || (parsed.route?.kind !== 'result' && parsed.route?.kind !== 'rs-event') ||
-      parsed.route.tab !== 'graph') return;
+    if (!html || !parsed.route || (parsed.route.kind !== 'person' &&
+      ((parsed.route.kind !== 'result' && parsed.route.kind !== 'rs-event') || parsed.route.tab !== 'graph'))) return;
     graph.mount();
     return () => graph.destroy();
   }, [graph, html, parsed.route]);
-  useLayoutEffect(() => {
-    if (!html) return;
-    const root = document.querySelector<HTMLElement>('.public-preview .public-components');
-    const select = root?.querySelector<HTMLSelectElement>('#publicExplorerRound');
-    const actions = root?.querySelector<HTMLElement>('.public-explorer-actions');
-    const classification = actions?.querySelector<HTMLAnchorElement>('[data-explorer-classification]');
-    const graphLink = actions?.querySelector<HTMLAnchorElement>('[data-explorer-graph]');
-    if (!select || !actions || !classification || !graphLink) return;
-    const update = () => {
-      actions.hidden = !select.value;
-      if (select.value) {
-        classification.href = select.selectedOptions[0].dataset.classification || '#';
-        graphLink.href = select.selectedOptions[0].dataset.graph || '#';
-      }
-    };
-    select.addEventListener('change', update);
-    return () => select.removeEventListener('change', update);
-  }, [html]);
   function navigate(nextYear: number, mode: 'nr' | 'rs', path: string) {
+    setMenuOpen(false);
     window.location.hash = `#${rootRoutes ? '' : '/published'}/${nextYear}${path}?competition=${mode}`;
   }
   function changeContext(nextYear: number, mode: 'nr' | 'rs') {
@@ -267,40 +267,48 @@ export default function PublishedPublic({ hash, rootRoutes = false }: { hash: st
       event.preventDefault();
       document.getElementById('main')?.focus();
     }}>Skip to content</a>
-    <header className="public-preview-header">{rootRoutes ?
-      <a className="public-brand" href="#/" aria-label="Northern Regions Rally home">
-        <img src="/assets/official-logo.jpg" alt="" width="90" height="48" />
-        <strong>{context?.site.siteName || 'Northern Regions Rally'}</strong>
-      </a> : <div><strong>NRRally · published-data rehearsal</strong>
-        <span>INTEGRATION PREVIEW · EXISTING SITE REMAINS AUTHORITATIVE</span></div>}
-      {!rootRoutes && <a href={'/' + parsed.legacyHash}>Open this address on the public site</a>}</header>
-      {year && years.includes(year) && <nav className="public-preview-controls" aria-label="Public navigation">
-        <label>Season <select aria-label="Published season" value={year}
+    <header className="site-header public-header v2-public-header">
+      <div className="checker" aria-hidden="true" />
+      <div className="header-inner">
+        <a className="public-brand" href="#/" aria-label="Northern Regions Rally home">
+          <img className="brand-mark" src="/assets/official-logo.jpg" alt="" width="270" height="143" />
+          <span className="brand-text"><strong>{context?.site.siteName || 'Northern Regions Rally'}</strong>
+            <span>{isGuide ? 'Getting started' : `${year || ''} ${parsed.mode === 'rs' ? 'RallyeSport' : 'Championship'}`}</span></span>
+        </a>
+        {year && years.includes(year) && <>
+        <button className="nav-toggle" type="button" aria-label="Main menu" aria-controls="publicNav"
+          aria-expanded={menuOpen} onClick={() => setMenuOpen(!menuOpen)}>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+            <path className="nav-bars" d="M4 6h16M4 12h16M4 18h16" />
+            <path className="nav-cross" d="m6 6 12 12M6 18 18 6" /></svg><span>MENU</span>
+        </button>
+        <nav id="publicNav" className={`nav public-nav public-preview-controls${menuOpen ? ' is-open' : ''}`} aria-label="Public navigation">
+        <a className="button" href={`#${rootRoutes ? '' : '/published'}/${year}?competition=${parsed.mode}`} aria-current={parsed.route?.kind === 'home' ? 'page' : undefined} onClick={() => setMenuOpen(false)}>Home</a>
+        <a className="button" href={`#${rootRoutes ? '' : '/published'}/${year}/standings?competition=${parsed.mode}`} aria-current={parsed.route?.kind === 'standings' ? 'page' : undefined} onClick={() => setMenuOpen(false)}>Standings</a>
+        <a className="button" href={`#${rootRoutes ? '' : '/published'}/${year}/rounds?competition=${parsed.mode}`} aria-current={parsed.route && ['rounds', 'result', 'rs-event'].includes(parsed.route.kind) ? 'page' : undefined} onClick={() => setMenuOpen(false)}>Rounds &amp; graphs</a>
+        <a className="button" href={`#${rootRoutes ? '' : '/published'}/${year}/crews?competition=${parsed.mode}`} aria-current={parsed.route && ['crews', 'person'].includes(parsed.route.kind) ? 'page' : undefined} onClick={() => setMenuOpen(false)}>Crews</a>
+        <a className="button" href={`#${rootRoutes ? '' : '/published'}/${year}/getting-started?competition=${parsed.mode}`} aria-current={parsed.route?.kind === 'guide' ? 'page' : undefined} onClick={() => setMenuOpen(false)}>Getting started</a>
+        <a className="button" href={`#${rootRoutes ? '' : '/published'}/${year}/info?competition=${parsed.mode}`} aria-current={parsed.route && ['info', 'about'].includes(parsed.route.kind) ? 'page' : undefined} onClick={() => setMenuOpen(false)}>Info</a>
+        </nav>
+        {years.length > 1 ? <label className="season-sel"><span className="sr-only">Season</span><select aria-label="Published season" value={year}
           onChange={event => changeContext(Number(event.target.value), parsed.mode)}>
           {years.map(value => <option key={value} value={value}>{value}</option>)}
-        </select></label>
-        <label>Competition <select id="competitionBtn" aria-label="Published competition" value={parsed.mode}
-          onChange={event => {
-            const mode = event.target.value === 'rs' ? 'rs' : 'nr';
-            changeContext(year, mode);
-            if (rootRoutes && mode === 'rs' && parsed.mode !== mode)
-              window.NRDisplay?.welcome(`#/${year}/info?competition=rs`, true);
-          }}>
-          <option value="nr">Northern Regions Rally</option><option value="rs">RallyeSport</option>
-        </select></label>
-        {rootRoutes && window.NRDisplay && <button className="button" type="button"
-          onClick={() => window.NRDisplay?.toggleTheme()} aria-label="Switch light or dark theme">Theme</button>}
-        <button className="button" type="button" aria-current={parsed.route?.kind === 'home' ? 'page' : undefined} onClick={() => navigate(year, parsed.mode, '')}>Home</button>
-        <button className="button" type="button" aria-current={parsed.route && ['rounds', 'result', 'rs-event'].includes(parsed.route.kind) ? 'page' : undefined} onClick={() => navigate(year, parsed.mode, '/rounds')}>Rounds</button>
-        <button className="button" type="button" aria-current={parsed.route?.kind === 'standings' ? 'page' : undefined} onClick={() => navigate(year, parsed.mode, '/standings')}>Standings</button>
-        {parsed.mode === 'rs' && <button className="button" type="button"
-          aria-current={parsed.route?.kind === 'rs-tables' ? 'page' : undefined}
-          onClick={() => navigate(year, 'rs', '/rallyesport')}>RallyeSport tables</button>}
-        <button className="button" type="button" aria-current={parsed.route && ['crews', 'person'].includes(parsed.route.kind) ? 'page' : undefined} onClick={() => navigate(year, parsed.mode, '/crews')}>Crews</button>
-        <button className="button" type="button" aria-current={parsed.route?.kind === 'guide' ? 'page' : undefined} onClick={() => navigate(year, parsed.mode, '/getting-started')}>Getting started</button>
-        <button className="button" type="button" aria-current={parsed.route?.kind === 'about' ? 'page' : undefined} onClick={() => navigate(year, parsed.mode, '/about')}>Sources</button>
-        <button className="button" type="button" aria-current={parsed.route?.kind === 'info' ? 'page' : undefined} onClick={() => navigate(year, parsed.mode, '/info')}>Info</button>
-      </nav>}
+        </select></label> : <span className="season-pill" title="Season">{year}</span>}
+        <div className="display-controls">
+          <button className="competition-switch" id="competitionBtn" type="button" role="switch"
+            aria-label="Published competition" aria-checked={parsed.mode === 'rs'} onClick={() => {
+              const mode = parsed.mode === 'nr' ? 'rs' : 'nr';
+              changeContext(year, mode);
+              if (rootRoutes && mode === 'rs') window.NRDisplay?.welcome(`#/${year}/info?competition=rs`, true);
+            }}><span className="competition-switch-track" aria-hidden="true">
+            <span className="competition-switch-segment">NR</span><span className="competition-switch-segment">RS</span>
+            <span className="competition-switch-thumb" /></span></button>
+          {rootRoutes && window.NRDisplay && <button className="theme-btn" type="button"
+            onClick={() => { setMenuOpen(false); window.NRDisplay?.toggleTheme(); }} aria-label="Switch light or dark theme">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 3a9 9 0 1 0 9 9 7 7 0 0 1-9-9Z" /></svg></button>}
+        </div></>}
+      </div>
+    </header>
     <main id="main" className="public-preview-main" tabIndex={-1}>
       {!rootRoutes && <Notice kind="warning">This unpublished integration reads public documents only. Some views and
         site features remain on the existing site; this is not the finished public v2.</Notice>}
@@ -328,5 +336,19 @@ export default function PublishedPublic({ hash, rootRoutes = false }: { hash: st
         });
       }} dangerouslySetInnerHTML={{ __html: html }} />}
     </main>
+    {rootRoutes && <footer className="footer"><div className="footer-inner">
+      <span>{parsed.mode === 'rs' ? 'RallyeSport' : loaded && loaded.year === year && loaded.season.championship || 'Northern Regions Rally'} · Independently compiled, source-derived information.</span>
+      <span className="footer-links">
+        {(context?.site.social || []).filter(item => /^(https?:|mailto:)/i.test(item.url || '') || /^[\w./-]+$/.test(item.url || '')).map(item =>
+          <a className="soc-mini" href={item.url} target="_blank" rel="noopener" key={`${item.network}-${item.url}`}>
+            <span dangerouslySetInnerHTML={{ __html: socialIcon(item.network || 'website') }} /><span className="sr-only">{item.label || item.network}</span>
+          </a>)}
+        <a href={`#/${year ? `${year}/` : ''}info?competition=${parsed.mode}`}>Info &amp; regulations</a>
+        <a href={`#/${year ? `${year}/` : ''}rallyesport?competition=rs`}>RallyeSport</a>
+        <a href={`#/${year ? `${year}/` : ''}about?competition=${parsed.mode}`}>Sources &amp; data notes</a>
+        <a href="/disclaimer.html">Independence &amp; disclaimer</a>
+        <a href="/privacy.html">Privacy &amp; analytics</a>
+      </span>
+    </div></footer>}
   </div>;
 }

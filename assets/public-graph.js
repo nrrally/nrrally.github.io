@@ -1,6 +1,7 @@
 /* Shared interactive stage graphs for the existing site and the v2 rehearsal. */
 (function (root) {
   'use strict';
+  var palette = ['#ff5a1f', '#3e7ff0', '#2f9e66', '#e5484d', '#a855f7', '#e39b12', '#06b6d4', '#ec4899', '#84cc16', '#8b5e3c', '#64748b', '#14b8a6', '#c2410c', '#1d4ed8', '#15803d', '#be123c', '#7e22ce', '#a16207', '#0e7490', '#9d174d'];
   function create(options) {
     var app = options.app, setQuery = options.setQuery, PALETTE = options.palette;
     var components = options.components, fmtTime = options.engine.fmtTime;
@@ -333,7 +334,7 @@
       destroy: function () { window.removeEventListener('resize', resizeCharts); clearTimeout(resizeTimer); }
     };
   }
-  var api = { create: create };
+  var api = { create: create, palette: palette };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.NRPublicGraph = api;
 })(typeof window !== 'undefined' ? window : globalThis);

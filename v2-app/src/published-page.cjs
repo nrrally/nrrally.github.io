@@ -39,15 +39,14 @@ function navigationPath(season, route, mode, yearChanged, modeChanged) {
 function graphSession(setQuery, container) {
   const mounts = [];
   let mountedRoot = null;
-  const base = ['--cp-accent', '--cp-link', '--cp-success', '--cp-warning', '--cp-danger'];
-  const palette = [100, 75, 50, 25].flatMap(weight => base.map(color =>
-    weight === 100 ? `var(${color})` : `color-mix(in srgb, var(${color}) ${weight}%, var(--cp-text))`));
   const graph = publicGraph.create({
     app: { querySelectorAll: selector => container()?.querySelectorAll(selector) || [] },
-    engine, components, palette, setQuery, pushMount: fn => mounts.push(fn)
+    engine, components, palette: publicGraph.palette, setQuery, pushMount: fn => mounts.push(fn)
   });
   return {
     render(data, query) { mounts.length = 0; mountedRoot = null; graph.reset(); return graph.roundGraph(data, query); },
+    beginProfile() { mounts.length = 0; mountedRoot = null; graph.reset(); },
+    responsive(draw) { return graph.responsive(draw); },
     mount() {
       const root = container();
       if (root && root !== mountedRoot) { mounts.forEach(fn => fn()); mountedRoot = root; }
@@ -75,16 +74,16 @@ function reader(projectId, fetch, sitePromise) {
   });
 }
 
-function profile(models, mode, id, person, photo, width) {
+function profile(models, mode, id, person, photo, graph) {
   const display = model.profile(models, mode, id, person);
   if (!display) throw new Error('This published profile is not available.');
   const role = display.roles.length === 2 ? 'Driver & co-driver' : display.roles.length ?
     display.roles[0] === 'driver' ? 'Driver' : 'Co-driver' : 'Competitor';
   const header = components.profileHeader(person, display.name, role,
     display.seasons.map(season => season.year), photo);
+  graph.beginProfile();
   const charts = display.seasons.map(season => season.charts.map(chart =>
-    '<div class="chart"><div class="svgwrap">' +
-      components.profilePointsSvg(chart.model, chart.row, width, chart.classOnly) + '</div></div>' +
+    graph.responsive(width => components.profilePointsSvg(chart.model, chart.row, width, chart.classOnly)) +
       '<div class="legend-row">' + (chart.classOnly ?
         '<span>Championship points · – unavailable / no scored result</span>' :
         '<span>Overall points</span><span>Class points</span>') + '</div>'));
@@ -95,8 +94,7 @@ function page(season, mode, route, query, site, graph, people) {
   if (!['nr', 'rs'].includes(mode)) throw new Error('Unsupported competition.');
   if (route.kind === 'home') {
     const calendar = model.calendar(season, mode);
-    return components.home(model.home(season, mode, site), components.calendar(calendar),
-      components.resultsExplorer(calendar, mode));
+    return components.home(model.home(season, mode, site), components.calendar(calendar));
   }
   if (route.kind === 'crews') {
     const profiles = Object.fromEntries((people?.people || []).map(person => [person.id, person]));
@@ -135,4 +133,4 @@ function page(season, mode, route, query, site, graph, people) {
   return components.resultShell(display, content);
 }
 
-module.exports = { reader, page, profile, graphSession, activeNotice, navigationPath };
+module.exports = { reader, page, profile, graphSession, activeNotice, navigationPath, socialIcon: components.socialIcon };

@@ -20,6 +20,12 @@ public renderer, not an independent data rollback. The current release ledger
 is authoritative for deployment state; older candidate records below are
 historical context.
 
+The [public visual parity release](releases.md#public-visual-parity-authorized-code-release)
+coordinates its public, classic, admin and legal shell cache versions. Restore
+the public bundle, classic graph assets and matching shell versions together;
+the previous public layout has known styling defects. This presentation change
+does not migrate data or change the v2 working/public compatibility rules below.
+
 The private `docs/v2_preparation` document and newer timing/provenance, calendar
 and class/points fields are part of the working data and protected History.
 After such data is saved or published, older validators may reject it or fail to

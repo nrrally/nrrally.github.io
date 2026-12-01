@@ -35,7 +35,6 @@
   }
   function safeUrl(u) { u = String(u || '').trim(); return /^(https?:|mailto:)/i.test(u) || /^[\w./-]+$/.test(u) ? u : ''; }
   function ext(u, text, cls) { u = safeUrl(u); return u ? '<a href="' + esc(u) + '" target="_blank" rel="noopener"' + (cls ? ' class="' + cls + '"' : '') + '>' + text + '</a>' : ''; }
-  var PALETTE = ['#ff5a1f', '#3e7ff0', '#2f9e66', '#e5484d', '#a855f7', '#e39b12', '#06b6d4', '#ec4899', '#84cc16', '#8b5e3c', '#64748b', '#14b8a6', '#c2410c', '#1d4ed8', '#15803d', '#be123c', '#7e22ce', '#a16207', '#0e7490', '#9d174d'];
 
   /* ------------------------------------------------------------------ data loading (the database only) */
   var FB = window.NR_FIREBASE || {};
@@ -350,8 +349,7 @@
   }
   function homeView(mode) {
     var model = window.NRPublicModel.home(D, mode, ST.site);
-    var explorer = window.NRPublicComponents.resultsExplorer(window.NRPublicModel.calendar(D, mode), mode);
-    return window.NRPublicComponents.home(model, eventCards(mode), explorer);
+    return window.NRPublicComponents.home(model, eventCards(mode));
   }
   function viewRsHome() {
     return homeView('rs');
@@ -391,7 +389,7 @@
   /* ---------- round */
   var METRICS = window.NRPublicModel.resultMetrics;
   var graph = window.NRPublicGraph.create({
-    app: app, engine: E, components: window.NRPublicComponents, palette: PALETTE,
+    app: app, engine: E, components: window.NRPublicComponents, palette: window.NRPublicGraph.palette,
     setQuery: setQuery, pushMount: function (fn) { mounts.push(fn); }
   });
   var roundGraph = graph.roundGraph, responsive = graph.responsive;

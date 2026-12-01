@@ -19,6 +19,11 @@ It checks that crew/scoring labels and printed-class notes remain visually
 separated at desktop and mobile widths using synthetic classifications.
 It also verifies the homepage grid, navigation sizing, hero and champion-card
 contrast so the shared public component styles cannot silently go missing.
+The public parity regression additionally checks the responsive menu and focus,
+single- and multi-season controls, graph colours and metrics, profile chart
+resizing, and guide section focus after published context loads. Compare the
+classic and v2 page families visually at desktop and mobile widths in both themes;
+automated checks alone do not certify every record or interactive state.
 For the packaged authenticated-host smoke test, set `PLAYWRIGHT_MODULE`,
 `PLAYWRIGHT_EXECUTABLE_PATH` and `NRR_V2_SMOKE_ONLY=1`, then run
 `node tools/tests/admin-access-e2e.js`. The synthetic fixtures include a working
