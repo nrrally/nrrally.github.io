@@ -202,7 +202,7 @@ export default function PublishedPublic({ hash, rootRoutes = false }: { hash: st
   if (isGuide) {
     const guide = window.NRGettingStarted.view();
     html = localLinks(guide.html, year, parsed.mode, rootRoutes); title = guide.title;
-  } else if (loaded?.year === year && parsed.route && parsed.route.kind !== 'person') {
+  } else if (loaded && loaded.year === year && parsed.route && parsed.route.kind !== 'person') {
     try {
       const result = page(loaded.season, parsed.mode, parsed.route, parsed.query, context?.site, graph, context?.people);
       html = localLinks(result.html, year, parsed.mode, rootRoutes); title = result.title;

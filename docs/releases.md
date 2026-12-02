@@ -31,6 +31,37 @@ Do not put private History identifiers, account identities, property IDs or back
 This is a human/agent release invariant, not a pre-push hook or CI gate. A failed check
 must be addressed; there is no automation that can infer approvals or certify private recovery.
 
+## Public cold-load and Classic link (authorized code release)
+
+On an unqualified cold load, the selected year and the optional loaded year
+were both undefined. Their equality incorrectly entered the renderer with a
+null loaded record, producing a caught `Cannot read properties of null (reading
+'season')` message until the public context arrived. Rendering now requires a
+loaded record as well as a matching year; genuine loading and failure states
+remain unchanged. The public bundle was rebuilt. No Firebase, scoring, schema,
+provider or guide changes were made. The user authorized a code-only push to
+`origin/main` and Pages for this fix and removal of the public Classic site
+link. `legacy.html` and its assets remain available for fallback and comparison;
+they use the same published data and are not a backup. This approval does not
+authorize Firebase changes, provider changes or a PR. Coordinated shell cache
+version is `v2-4`; open tabs must reload. No migration is required. Rollback
+requires separate authorization and should restore the public bundle and five
+shell cache versions together; the prior bundle has the known loading defect.
+The reviewed base is `6e37f795abf1419a0336d5c168f3964d52ae37bb` and must be
+rechecked before pushing. The user separately approved a read-only protected
+Firestore backup; its checksum and two independently captured inventories
+matched. It does not replace other private recovery artifacts. No Firebase data
+was changed.
+
+The exact error and deployed bundle offset were reproduced on the live root
+with delayed anonymous public reads. A synthetic cold-load browser regression
+for NR and RS roots records even transient error notices: it failed against
+the prior bundle and passed with this fix. The packaged public browser suite
+and type-check passed, including existing unavailable-data and offline-guide
+checks; the synthetic admin-host smoke also passed. The deployed result and
+real authenticated admin use require separate verification; this entry is not
+proof of deployment.
+
 ## Public visual parity (authorized code release)
 
 The v2 public entry now uses a narrow public stylesheet rather than the admin's
@@ -66,8 +97,16 @@ and the unchanged privacy and disclaimer pages were inspected. The overview
 comparisons covered the upper portions of each page, with selected full-page and
 interaction checks; they do not establish exhaustive coverage of every record,
 filter, viewport, browser or historical season. Provider writes and analytics
-traffic were blocked. Deployment, real sign-in and live post-release behavior
-have not yet been verified.
+traffic were blocked. These checks do not prove real admin sign-in.
+
+After deployment, [Pages run 46596607894](https://github.com/nrrally/nrrally.github.io/actions/runs/46596607894)
+succeeded for commit `6e37f795abf1419a0336d5c168f3964d52ae37bb`. The live
+public, classic, admin and legal shells loaded with the coordinated cache
+version, and changed public assets matched the release. Live NR Home, NR1
+standings, iCAM graph, RS standings and
+classification, and guide loaded at desktop and mobile widths in both themes;
+representative Home, graph, standings and classification screenshots were
+inspected. Real authenticated admin use was not tested.
 
 ## V2 public layout hotfix (authorized code release)
 

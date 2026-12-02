@@ -18,7 +18,7 @@ function Root() {
         For official decisions or any discrepancy, consult <a href="https://nrcsa.co.za/">NRC South Africa</a> and
         {' '}<a href="https://motorsport.co.za/">Motorsport South Africa</a>, not this site.
         {' '}<a href="/disclaimer.html">Full disclaimer</a>. <a href="/privacy.html">Privacy &amp; analytics</a>.
-        {' '}<a href="/admin/">Admin sign-in</a>. <a href={'/legacy.html' + hash}>Classic site</a>.</p>
+        {' '}<a href="/admin/">Admin sign-in</a>.</p>
     </aside>
   </>;
 }

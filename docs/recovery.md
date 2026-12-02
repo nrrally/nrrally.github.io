@@ -15,8 +15,9 @@ No code task by itself permits a live export, direct write, push or deployment.
 
 The v2 public root and the authenticated **Open v2** frame use the existing
 Firestore documents, admin sign-in and atomic **Review & publish** flow; there is
-no new production server or provider ruleset. `legacy.html` offers the classic
-public renderer, not an independent data rollback. The current release ledger
+no new production server or provider ruleset. `legacy.html` retains the classic
+public renderer as an unadvertised fallback and comparison tool, not an
+independent data rollback. The current release ledger
 is authoritative for deployment state; older candidate records below are
 historical context.
 

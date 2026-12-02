@@ -87,6 +87,26 @@ test('static public entry preserves notices, disclosures and sanitized analytics
       unexpected.push(url); return route.abort();
     });
   }
+  const cold = await browser.newContext();
+  await intercept(cold, false, true);
+  await cold.addInitScript(() => {
+    window.syntheticLoadErrors = [];
+    new MutationObserver(() => {
+      document.querySelectorAll('.notice-error').forEach(element =>
+        window.syntheticLoadErrors.push(element.textContent));
+    }).observe(document, { childList: true, subtree: true, characterData: true });
+  });
+  for (const address of ['/', '/#/?competition=rs']) {
+    const coldPage = await cold.newPage();
+    coldPage.on('pageerror', error => errors.push(error.message));
+    await coldPage.goto(origin + address);
+    await coldPage.getByText('Loading published data…', { exact: true }).waitFor();
+    assert.deepEqual(await coldPage.evaluate(() => window.syntheticLoadErrors), []);
+    await coldPage.locator('.public-components .hero').waitFor();
+    assert.deepEqual(await coldPage.evaluate(() => window.syntheticLoadErrors), []);
+    await coldPage.close();
+  }
+  await cold.close();
   const context = await browser.newContext();
   await intercept(context);
   const page = await context.newPage();
@@ -157,8 +177,7 @@ test('static public entry preserves notices, disclosures and sanitized analytics
   assert.equal(await page.locator('footer').getByRole('link', { name: 'Synthetic site' }).getAttribute('href'), 'https://example.com');
   assert.equal(await page.locator('footer').getByRole('link', { name: 'Unsafe link' }).count(), 0);
   assert.equal(await page.getByRole('link', { name: 'Admin sign-in', exact: true }).getAttribute('href'), '/admin/');
-  assert.equal(await page.getByRole('link', { name: 'Classic site', exact: true }).getAttribute('href'),
-    '/legacy.html#/2026/round/R1/classification?competition=nr&private=example');
+  assert.equal(await page.getByRole('link', { name: 'Classic site', exact: true }).count(), 0);
   const preinit = await page.evaluate(() => window.syntheticPreinit);
   assert.ok(preinit.some(item => item[0] === 'set' && item[1].send_page_view === false));
   assert.ok(preinit.some(item => item[0] === 'config' && item[2].send_page_view === false));

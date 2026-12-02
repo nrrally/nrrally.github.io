@@ -24,6 +24,9 @@ single- and multi-season controls, graph colours and metrics, profile chart
 resizing, and guide section focus after published context loads. Compare the
 classic and v2 page families visually at desktop and mobile widths in both themes;
 automated checks alone do not certify every record or interactive state.
+The cold-load regression delays public context on NR and RS roots without a
+year in the address, records transient error notices, and verifies loading
+continues into the homepage without attempting to render a null season.
 For the packaged authenticated-host smoke test, set `PLAYWRIGHT_MODULE`,
 `PLAYWRIGHT_EXECUTABLE_PATH` and `NRR_V2_SMOKE_ONLY=1`, then run
 `node tools/tests/admin-access-e2e.js`. The synthetic fixtures include a working
