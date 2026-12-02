@@ -31,6 +31,40 @@ Do not put private History identifiers, account identities, property IDs or back
 This is a human/agent release invariant, not a pre-push hook or CI gate. A failed check
 must be addressed; there is no automation that can infer approvals or certify private recovery.
 
+## Public initial loading handoff (authorized code release)
+
+Live delayed-read reproduction showed the v2 header, loading text and disclosure
+in normal flow below the initial 60vh loader; classic did not mount its application
+until ready. The v2 root now stays out of layout until the loader fades or is
+removed. On readiness the page occupies its normal position beneath the fading
+overlay, without moving the car. Loader removal follows the actual CSS animation
+and its duration, matching classic rather than imposing another loading delay.
+The null-season guard, hidden Classic link, real error/guide fallback and reduced
+motion behavior are preserved. No scoring, schema, Firebase data, provider,
+guide edition or administration behavior changes are included.
+
+The user explicitly authorized a protected read-only backup and code push to
+`origin/main`/Pages for this fix; this does not authorize data changes or a PR.
+The reviewed base is `c70e924ea71ad0c4cb4beee47c6ec5e010d3f241`; recheck fresh
+main before pushing. Five shells coordinate cache version `v2-5`; existing tabs
+must reload. No data migration is needed. A separately authorized rollback must
+restore the public shell gate, bundle and coordinated cache versions together;
+the preceding release has the known handoff defect.
+
+Type-check, public build and packaged public browser suite passed. The new
+pre-ready visibility regression failed against the preceding artifact and passed
+with the fix. Delayed anonymous public reads exercised classic, NR/RS Home,
+NR stage graph and RS rounds at 1440px and 390px, capturing loading, fading and
+settled frames; no car-position jump or browser exception occurred. Selected
+desktop/mobile frames were visually inspected. Synthetic checks cover unavailable
+data, offline guide, active notice, reduced motion and later navigation.
+These checks do not certify every browser, device or private admin operation.
+The synthetic admin-host smoke also passed. A fresh protected recursive Firestore
+backup passed its checksum verification and two independently captured inventories
+matched; no data was changed. That backup excludes Auth, stored objects and provider
+configuration and is not a complete provider recovery package. Actual deployment
+results are recorded separately after completion.
+
 ## Public cold-load and Classic link (authorized code release)
 
 On an unqualified cold load, the selected year and the optional loaded year
@@ -61,6 +95,14 @@ and type-check passed, including existing unavailable-data and offline-guide
 checks; the synthetic admin-host smoke also passed. The deployed result and
 real authenticated admin use require separate verification; this entry is not
 proof of deployment.
+
+After deployment, [Pages run 46854200229](https://github.com/nrrally/nrrally.github.io/actions/runs/46854200229)
+succeeded for commit `c70e924ea71ad0c4cb4beee47c6ec5e010d3f241`. All five
+live shells served `v2-4` and the public bundle matched the reviewed artifact.
+With delayed anonymous public reads, NR and RS cold loads reached Home without
+an error notice or browser exception. The public Classic link was absent and
+the unadvertised legacy endpoint still loaded. Authenticated admin use remains
+unverified.
 
 ## Public visual parity (authorized code release)
 

@@ -21,6 +21,13 @@ independent data rollback. The current release ledger
 is authoritative for deployment state; older candidate records below are
 historical context.
 
+The initial loader's v2 visibility gate is inline in `index.html`; its completion
+lifecycle is in `PublishedPublic.tsx` and the generated public bundle. Restore
+these together with coordinated shell cache versions if separately authorized.
+The preceding bundle can display the unfinished shell below the loader; rolling
+back only the inline gate would reintroduce that presentation defect. This fix
+does not change any data contract or require a data migration.
+
 The [public visual parity release](releases.md#public-visual-parity-authorized-code-release)
 coordinates its public, classic, admin and legal shell cache versions. Restore
 the public bundle, classic graph assets and matching shell versions together;

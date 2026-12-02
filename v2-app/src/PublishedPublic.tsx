@@ -91,18 +91,22 @@ function localLinks(html: string, year: number | undefined, mode: 'nr' | 'rs', r
 function finishInitialLoader(fade: boolean) {
   const loader = document.getElementById('results-loader');
   if (!loader || loader.classList.contains('is-fading')) return;
-  if (fade && window.matchMedia('(prefers-reduced-motion: no-preference)').matches) {
+  if (fade && loader.getAnimations && window.matchMedia('(prefers-reduced-motion: no-preference)').matches) {
     loader.setAttribute('aria-hidden', 'true');
     loader.classList.add('is-fading');
-    const timer = window.setTimeout(remove, 1500);
-    function remove() {
-      window.clearTimeout(timer);
-      loader?.remove();
+    const exit = loader.getAnimations().find(animation =>
+      animation instanceof CSSAnimation && animation.animationName === 'loader-scene-out');
+    if (exit?.effect) {
+      const timer = window.setTimeout(remove, Number(exit.effect.getTiming().duration));
+      function remove() {
+        window.clearTimeout(timer);
+        loader?.remove();
+      }
+      void exit.finished.then(remove, remove);
+      return;
     }
-    loader.addEventListener('animationend', event => {
-      if (event.animationName === 'loader-scene-out') remove();
-    }, { once: true });
-  } else loader.remove();
+  }
+  loader.remove();
 }
 
 function readError(value: unknown, fallback: string): { message: string; kind: 'empty' | 'down' } {

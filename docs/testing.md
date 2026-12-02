@@ -27,6 +27,12 @@ automated checks alone do not certify every record or interactive state.
 The cold-load regression delays public context on NR and RS roots without a
 year in the address, records transient error notices, and verifies loading
 continues into the homepage without attempting to render a null season.
+It also requires the unfinished React root to remain hidden beneath the initial
+loader. The slow-load animation check verifies the ready root occupies normal
+page layout (allowing the active-rally reminder), the car does not jump when
+fading starts, the exit completes, and navigation does not replay it.
+Review loading, mid-fade and settled screenshots against classic at desktop and
+mobile widths; route readiness alone does not establish a smooth transition.
 For the packaged authenticated-host smoke test, set `PLAYWRIGHT_MODULE`,
 `PLAYWRIGHT_EXECUTABLE_PATH` and `NRR_V2_SMOKE_ONLY=1`, then run
 `node tools/tests/admin-access-e2e.js`. The synthetic fixtures include a working

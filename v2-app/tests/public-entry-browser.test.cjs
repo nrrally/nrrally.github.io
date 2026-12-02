@@ -100,7 +100,9 @@ test('static public entry preserves notices, disclosures and sanitized analytics
     const coldPage = await cold.newPage();
     coldPage.on('pageerror', error => errors.push(error.message));
     await coldPage.goto(origin + address);
-    await coldPage.getByText('Loading published data…', { exact: true }).waitFor();
+    await coldPage.getByText('Loading published data…', { exact: true }).waitFor({ state: 'attached' });
+    assert.equal(await coldPage.locator('#root').isVisible(), false,
+      'The initial site shell must not appear below the loader');
     assert.deepEqual(await coldPage.evaluate(() => window.syntheticLoadErrors), []);
     await coldPage.locator('.public-components .hero').waitFor();
     assert.deepEqual(await coldPage.evaluate(() => window.syntheticLoadErrors), []);
@@ -355,7 +357,19 @@ test('static public entry preserves notices, disclosures and sanitized analytics
   slowPage.on('pageerror', error => errors.push(error.message));
   await slowPage.goto(`${origin}/index.html#/2026/rounds?competition=nr`);
   await slowPage.locator('#results-loader p[role="status"]').waitFor();
+  assert.equal(await slowPage.locator('#root').isVisible(), false);
+  const loadingScene = await slowPage.locator('#results-loader svg').boundingBox();
   await slowPage.locator('#results-loader.is-fading').waitFor();
+  assert.equal(await slowPage.locator('#root').isVisible(), true);
+  const readyLayout = await slowPage.evaluate(() => ({
+    rootTop: document.querySelector('#root').getBoundingClientRect().top,
+    reminderBottom: document.querySelector('.rally-reminder')?.getBoundingClientRect().bottom || 0,
+    sceneTop: document.querySelector('#results-loader svg').getBoundingClientRect().top
+  }));
+  assert.ok(Math.abs(readyLayout.rootTop - readyLayout.reminderBottom) < 1,
+    `Ready page must follow only the active-rally reminder, not the loader: ${JSON.stringify(readyLayout)}`);
+  assert.ok(loadingScene && Math.abs(loadingScene.y - readyLayout.sceneTop) < 1,
+    'The loader scene must not move when the ready page is revealed');
   await slowPage.getByRole('dialog').getByRole('button', { name: 'View past results' }).click();
   await slowPage.getByRole('heading', { name: 'Rounds & stage graphs' }).waitFor();
   assert.equal(await slowPage.locator('#results-loader').getAttribute('aria-hidden'), 'true');
