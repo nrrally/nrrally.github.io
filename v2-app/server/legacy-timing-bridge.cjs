@@ -94,34 +94,8 @@ function adjustmentIdentity(state, docs, programmeId, entry) {
   const c = context(state, docs, programmeId);
   const raw = only(c.raw.entries, item => String(item.car) === String(entry.car),
     'The adjustment crew is missing or ambiguous.');
-  const sourceStages = c.mode === 'NR' ? c.raw.timingSource?.stages || c.raw.stages :
-    c.raw.timingCalculation?.sourceStages || c.raw.stages;
-  const sourceEntries = c.mode === 'NR' ? c.raw.timingSource?.entries || c.raw.entries :
-    c.raw.timingCalculation?.sourceEntries || c.raw.entries;
-  const originals = sourceEntries.filter(item => String(item.car) === String(entry.car));
-  const additions = (c.mode === 'RS' ? c.raw.timingCalculation?.addedEntries || [] :
-    c.raw.timingSource?.addedEntries || []).filter(item => item.car === String(entry.car));
-  requireValue(originals.length === 1 && !additions.length ||
-    !originals.length && additions.length === 1,
-    'The original adjustment crew is missing or ambiguous.');
-  const original = originals[0];
-  const extraStages = c.mode === 'RS' && c.raw.timingCalculation?.version >= 4 &&
-    c.raw.timingCalculation.addedStageObservations ?
-    c.raw.timingCalculation.addedStageObservations.map(stage => ({ stageId: stage.stageId,
-      observation: stage.values.find(value => value.car === String(entry.car)) || null })) : null;
-  const sourceFingerprint = E.sha256Text(JSON.stringify(original ? { stages: sourceStages,
-    car: String(original.car), status: original.status || 'classified', className: original.class || '',
-    times: original.times, penalty: (c.mode === 'NR' ? original.pen : original.penalty) ?? null,
-    ...(extraStages ? { extraStages } : {}) } :
-    c.mode === 'RS' && additions[0].stages ? { origin: 'independent-rs-crew', entry: additions[0],
-      ...(extraStages ? { extraStages } : {}) } :
-    c.mode === 'RS' ? { origin: 'reviewed-linked-crew', car: additions[0].car, nrCar: additions[0].nrCar,
-      ...(extraStages ? { extraStages } : {}) } :
-      { origin: 'reviewed-nr-crew', entry: additions[0] }));
   return { year: Number(c.season.year), mode: c.mode.toLowerCase(), resultId: c.sourceId,
-    car: String(raw.car), driver: String(raw.driver || ''), codriver: String(raw.codriver || ''),
-    stages: c.programme.runs.map(stageKey), sourceFingerprint,
-    aggregate: (c.mode === 'NR' ? raw.pen : raw.penalty) ?? null };
+    ...AI.classificationAdjustmentAnchor(c.raw, c.mode.toLowerCase(), raw) };
 }
 
 function restoreAdjustments(state, docs, year) {
@@ -181,7 +155,30 @@ function saveAdjustments(state, docs, programmeId, entryId) {
   docs[AI.preparationPath] = prep;
 }
 
-function restoreSourceRuns(state, programme, sourceStages, sourceEntries, mode, independent, programmeStages = sourceStages, addedEntries = [], addedStageObservations = []) {
+function savedAdjustmentEntries(state, docs, c) {
+  const records = docs[AI.preparationPath]?.adjustments || [];
+  return state.entries.filter(entry => entry.programmeId === c.programme.id && records.some(record =>
+    record.year === Number(c.season.year) && record.mode === c.mode.toLowerCase() &&
+    record.resultId === c.sourceId && record.car === entry.car));
+}
+
+function reanchorStructuralAdjustments(after, docs, c, saved) {
+  const updated = only(after.programmes, item => item.id === c.programme.id, 'The updated classification is missing.');
+  for (const previous of saved) {
+    const entry = only(after.entries, item => item.programmeId === updated.id && item.car === previous.car,
+      'An adjustment crew is missing after the stage change.');
+    entry.penalties = previous.penalties.map(item => {
+      if (item.scope !== 'stage') return clone(item);
+      const oldRun = only(c.programme.runs, run => run.id === item.runId, 'An adjustment stage is missing.');
+      const newRun = only(updated.runs, run => stageKey(run) === stageKey(oldRun),
+        'An adjustment on the removed stage needs review before this change.');
+      return { ...item, runId: newRun.id };
+    });
+    saveAdjustments(after, docs, updated.id, entry.id);
+  }
+}
+
+function restoreSourceRuns(state, programme, raw, sourceStages, sourceEntries, mode, independent, programmeStages = sourceStages, addedEntries = [], addedStageObservations = []) {
   const entries = state.entries.filter(entry => entry.programmeId === programme.id);
   const stageId = mode === 'NR' ? stage => stage.label : stage => stage.sourceEvidence?.originalStageId;
   const originalId = mode === 'NR' ? stage => stage : stage => stage.id;
@@ -189,12 +186,13 @@ function restoreSourceRuns(state, programme, sourceStages, sourceEntries, mode, 
   const originalRows = new Map(sourceEntries.map(entry => [String(entry.car), entry]));
   const addedRows = new Map(addedEntries.map(entry => [String(entry.car), entry]));
   const stages = programmeStages.map((stage, index) => {
-    const key = originalId(stage), old = oldRuns.get(key);
+    const key = originalId(stage), label = E.timingStageLabel(raw, stage);
+    const old = oldRuns.get(mode === 'NR' ? label : key);
     const sourceIndex = sourceStages.findIndex(item => originalId(item) === key);
     return {
       old, sourceIndex,
       run: { ...(old || {}), id: `${programme.id}:run:${index + 1}`,
-        label: mode === 'NR' ? stage : stage.label, included: Boolean(old),
+        label, included: Boolean(old),
         status: old ? 'run' : 'cancelled',
         sourceEvidence: mode === 'NR' ? { originalIndex: index } : { originalIndex: index, originalStageId: key } }
     };
@@ -204,17 +202,18 @@ function restoreSourceRuns(state, programme, sourceStages, sourceEntries, mode, 
       mode === 'RS' && programmeStages !== sourceStages ? entries.length >= sourceEntries.length :
       entries.length === sourceEntries.length), 'Original timing stages or crews no longer match the working classification.');
   for (const entry of entries) {
-    const original = originalRows.get(String(entry.car));
-    const added = addedRows.get(String(entry.car));
+    const sourceCar = E.timingKey(raw, 'cars', String(entry.car), true);
+    const original = originalRows.get(sourceCar);
+    const added = addedRows.get(sourceCar);
     requireValue((original || added || mode === 'RS' && programmeStages !== sourceStages) &&
       (!original || Array.isArray(original.times) && original.times.length === sourceStages.length),
       'Original timing observations cannot be matched to the working crews.');
     const oldCells = entry.cells, cells = {};
     stages.forEach(({ old, run, sourceIndex }) => {
       const addedIndex = added?.stages ? added.stages.findIndex(stage =>
-        mode === 'NR' ? stage === run.label : stage.id === stageId(old || run)) : -1;
+        mode === 'NR' ? E.timingStageLabel(raw, stage) === run.label : stage.id === stageId(old || run)) : -1;
       const additionalStage = mode === 'RS' ? addedStageObservations.find(item => item.stageId === stageId(old || run)) : null;
-      const observation = additionalStage?.values.find(item => item.car === String(entry.car));
+      const observation = additionalStage?.values.find(item => item.car === sourceCar);
       const sourceValue = original && sourceIndex >= 0 ? original.times[sourceIndex] :
         added && addedIndex >= 0 ? added.times[addedIndex] : observation?.time ?? null;
       const source = sourceValue == null || sourceValue === '' ? null : String(sourceValue);
@@ -234,36 +233,59 @@ function importWorkingTiming(archive, documents) {
   const state = importSportsBaseline(archive, E);
   const year = archiveYear(archive);
   const season = documents[`data/seasons/${year}/season.json`];
+  for (const raw of season.rallyesport?.events || []) {
+    const event = only(state.events, item => item.seasonId === `season:rs:${year}` && item.sourceId === raw.id,
+      'The RS event is missing from the v2 view.');
+    event.sourceEvidence = { ...event.sourceEvidence, workingRsSettings: {
+      roundNumber: raw.roundNumber ?? null, nrEventId: raw.nrEventId || null,
+      countsForChampionship: raw.countsForChampionship ?? null, championshipEvidence: raw.championshipEvidence || ''
+    } };
+  }
   for (const programme of state.programmes.filter(item => item.seasonId === `season:nr:${year}`)) {
     const sourceId = programme.sourceEvidence?.sourceId;
     const raw = documents[`data/seasons/${year}/rounds/${sourceId}.json`];
-    if (raw?.timingSource) restoreSourceRuns(state, programme, raw.timingSource.stages,
+    if (raw?.timingSource) restoreSourceRuns(state, programme, raw, raw.timingSource.stages,
       raw.timingSource.entries, 'NR', false, raw.timingSource.programmeStages || raw.timingSource.stages,
       raw.timingSource.addedEntries || []);
   }
   for (const raw of season.rallyesport?.results || []) {
     const calculation = raw.timingCalculation;
-    if (!calculation || ![2, 3, 4, 5].includes(calculation.version)) continue;
+    const manualLink = raw.manualTimingLink;
     const target = only(state.programmes, item => item.seasonId === `season:rs:${year}` &&
       item.sourceEvidence?.sourceId === raw.id, 'The RS working classification is missing from the v2 view.');
-    restoreSourceRuns(state, target, calculation.sourceStages, calculation.sourceEntries, 'RS',
-      Boolean(calculation.linked), calculation.programmeStages || calculation.sourceStages,
-      (calculation.addedEntries || []).filter(entry => entry.stages),
-      calculation.addedStageObservations || []);
-    if (!calculation.linked) continue;
+    target.sourceEvidence = { ...target.sourceEvidence, hasRawTimingSource: Boolean(calculation && !calculation.linked) };
+    if (manualRs(raw) && !manualLink) target.nrSnapshot = {
+      roundId: raw.nrRoundId || null,
+      stages: Object.fromEntries(target.runs.flatMap(run => {
+        const stage = raw.stages.find(item => item.id === run.sourceEvidence.originalStageId);
+        return stage?.nrStage ? [[run.id, stage.nrStage]] : [];
+      }))
+    };
+    if (manualLink) {
+      restoreSourceRuns(state, target, raw, manualLink.sourceStages, manualLink.sourceEntries, 'RS', true);
+      target.manualTimingLinked = true;
+    } else {
+      if (!calculation || ![2, 3, 4, 5].includes(calculation.version)) continue;
+      restoreSourceRuns(state, target, raw, calculation.sourceStages, calculation.sourceEntries, 'RS',
+        Boolean(calculation.linked), calculation.programmeStages || calculation.sourceStages,
+        (calculation.addedEntries || []).filter(entry => entry.stages),
+        calculation.addedStageObservations || []);
+    }
+    const link = manualLink || calculation.linked;
+    if (!link) continue;
     const master = only(state.programmes, item => item.seasonId === `season:nr:${year}` &&
       item.sourceEvidence?.sourceId === raw.nrRoundId, 'The linked NR master is missing from the v2 view.');
     const targetEntries = state.entries.filter(entry => entry.programmeId === target.id);
     const masterEntries = state.entries.filter(entry => entry.programmeId === master.id);
     target.linkedTiming = {
       masterProgrammeId: master.id,
-      runs: calculation.linked.stages.map(mapping => ({
+      runs: link.stages.map(mapping => ({
         targetRunId: only(target.runs, run => run.sourceEvidence.originalStageId === mapping.rsStageId,
           'A reviewed RS stage mapping is missing or ambiguous.').id,
         masterRunId: only(master.runs, run => run.label === mapping.nrStage,
           'A reviewed NR stage mapping is missing or ambiguous.').id
       })),
-      entries: calculation.linked.entries.map(mapping => ({
+      entries: link.entries.map(mapping => ({
         targetEntryId: only(targetEntries, entry => String(entry.car) === mapping.rsCar,
           'A reviewed RS crew mapping is missing or ambiguous.').id,
         masterEntryId: only(masterEntries, entry => String(entry.car) === mapping.nrCar,
@@ -382,15 +404,111 @@ function applyLink(state, docs, command) {
     masterProgrammeId: master.programme.id, runs: command.runs, entries: command.entries
   } };
   const mapping = linkedMapping(state, master.programme, requested);
-  const result = resultOrThrow(E.linkRallyeSportTiming(target.raw, master.raw,
-    { confirmed: true, stages: mapping.stages, entries: mapping.entries }, docs['data/people.json']));
+  let result;
+  if (manualRs(target.raw)) {
+    requireValue(Number(target.season.year) >= 2027 && !target.raw.nrRoundId && !target.raw.manualTimingLink &&
+      requested.linkedTiming.runs.every(pair => master.programme.runs.some(run =>
+        run.id === pair.masterRunId && run.included && !run.retired && run.status === 'run')),
+    'Choose an independent 2027 or later manual RS result and active NR stages; remove any snapshot association first.');
+    const candidate = clone(target.raw);
+    candidate.nrRoundId = master.sourceId;
+    candidate.manualTimingLink = { version: 1, sourceStatus: candidate.status,
+      sourceStages: clone(candidate.stages), sourceEntries: candidate.entries.map(entry => ({
+        car: entry.car, class: entry.class, status: entry.status, times: entry.times.slice(),
+        stagePos: entry.stagePos?.slice() || entry.times.map(() => null),
+        penalty: entry.penalty ?? null, total: entry.total ?? null, pos: entry.pos ?? null, classPos: entry.classPos ?? null
+      })), ...mapping };
+    candidate.status = 'Provisional classification';
+    candidate.entries.forEach(entry => {
+      requireValue(!entry.timeEvidence?.some(Boolean), 'Remove any independent snapshot attribution before linking.');
+      delete entry.timeEvidence;
+    });
+    clearRsFinality(candidate);
+    result = resultOrThrow(E.syncManualRallyeSportTiming(candidate, master.raw, docs['data/people.json']));
+  } else {
+    result = resultOrThrow(E.linkRallyeSportTiming(target.raw, master.raw,
+      { confirmed: true, stages: mapping.stages, entries: mapping.entries }, docs['data/people.json']));
+  }
   const index = target.seasonDoc.rallyesport.results.indexOf(target.raw);
   target.seasonDoc.rallyesport.results[index] = result;
   return [target.programme.id];
 }
 
 function manualRs(result) {
-  return result.source?.manualEntry === true && !result.timingCalculation && !result.nrRoundId;
+  return result.source?.manualEntry === true && !result.timingCalculation;
+}
+
+function clearRsFinality(result) {
+  delete result.finalityReview;
+  delete result.currentFinalityReview;
+  delete result.classOrderReview;
+}
+
+function syncManualLink(result, nr, people) {
+  const next = resultOrThrow(E.syncManualRallyeSportTiming(result, nr, people));
+  if (!same(next.stages, result.stages) || !same(next.entries, result.entries)) clearRsFinality(next);
+  return next;
+}
+
+function updateManualSnapshot(state, docs, command) {
+  requireValue(Object.keys(command).sort().join(',') ===
+    'confirmIndependent,copyBlanks,masterProgrammeId,reason,runs,targetProgrammeId,type' &&
+    command.confirmIndependent === true && typeof command.copyBlanks === 'boolean' && Array.isArray(command.runs),
+  'Review the independent RS stage mapping and confirm it does not synchronize.');
+  const master = context(state, docs, command.masterProgrammeId);
+  const target = context(state, docs, command.targetProgrammeId);
+  requireValue(master.mode === 'NR' && target.mode === 'RS' && master.season.year === target.season.year &&
+    manualRs(target.raw) && !target.raw.manualTimingLink && (!target.raw.nrRoundId || target.raw.nrRoundId === master.sourceId),
+  'Choose a manual RS classification in the same season, without a different NR association.');
+  const result = clone(target.raw), mapped = new Map(), used = new Set();
+  for (const pair of command.runs) {
+    requireValue(pair && Object.keys(pair).sort().join(',') === 'masterRunId,targetRunId',
+      'Choose an RS stage and its exact NR stage.');
+    const rsRun = only(target.programme.runs, run => run.id === pair.targetRunId, 'The RS stage is missing.');
+    const nrRun = only(master.programme.runs, run => run.id === pair.masterRunId &&
+      run.included && !run.retired && run.status === 'run' && master.raw.stages.includes(run.label),
+    'Choose an active NR source stage.');
+    const id = rsRun.sourceEvidence.originalStageId;
+    requireValue(!mapped.has(id) && !used.has(nrRun.label), 'Each RS and NR stage can be mapped only once.');
+    mapped.set(id, nrRun.label);
+    used.add(nrRun.label);
+  }
+  requireValue(!command.copyBlanks || mapped.size, 'Map at least one stage before copying blank times.');
+  if (mapped.size) result.nrRoundId = master.sourceId;
+  else delete result.nrRoundId;
+  let cleared = 0;
+  result.stages.forEach((stage, i) => {
+    const previous = stage.nrStage;
+    const mappedStage = mapped.get(stage.id);
+    if (mappedStage) stage.nrStage = mappedStage;
+    else delete stage.nrStage;
+    if (previous !== stage.nrStage) result.entries.forEach(entry => {
+      if (entry.timeEvidence?.[i]) {
+        entry.timeEvidence[i] = null;
+        cleared++;
+      }
+    });
+  });
+  let copied = 0, conflicts = 0;
+  if (command.copyBlanks) {
+    const preview = E.copyReviewedRallyeSportTimes({ ...result,
+      entries: result.entries.filter(entry => entry.status !== 'DNS') }, master.raw, docs['data/people.json']);
+    copied = preview.report.copied.filter(item => !item.unchanged).length;
+    conflicts = preview.report.conflicts.length;
+    if (copied) {
+      const byCar = new Map(preview.entries.map(entry => [entry.car, entry]));
+      result.entries = result.entries.map(entry => byCar.get(entry.car) || entry);
+      result.status = 'Provisional classification';
+      clearRsFinality(result);
+    }
+  }
+  requireValue(!same(result, target.raw), `No snapshot changes. ${conflicts} differing RS values left unchanged.`);
+  if (E.currentFinalityDigest(result, 'rs') !== E.currentFinalityDigest(target.raw, 'rs')) {
+    delete result.currentFinalityReview;
+    delete result.classOrderReview;
+  }
+  target.seasonDoc.rallyesport.results[target.seasonDoc.rallyesport.results.indexOf(target.raw)] = result;
+  return { target, description: `Review independent RS snapshot: ${copied} times copied, ${conflicts} conflicts kept, ${cleared} old copy attributions cleared` };
 }
 
 function recalculateManualRs(nextState, programmeId, result, changedRuns = new Set()) {
@@ -407,7 +525,11 @@ function recalculateManualRs(nextState, programmeId, result, changedRuns = new S
     raw.status = entry.status;
     for (let i = 0; i < scope.programme.runs.length; i++) {
       const run = scope.programme.runs[i];
-      if (changedRuns.has(run.id)) raw.times[i] = entry.cells[run.id]?.value ?? null;
+      if (changedRuns.has(run.id)) {
+        const value = entry.cells[run.id]?.value ?? null;
+        if (raw.timeEvidence?.[i] && raw.timeEvidence[i].value !== value) raw.timeEvidence[i] = null;
+        raw.times[i] = value;
+      }
     }
     if (raw.stagePos && changedRuns.size)
       raw.stagePos = raw.stagePos.map((value, i) => changedRuns.has(scope.programme.runs[i].id) ? null : value);
@@ -512,14 +634,26 @@ function applyManualRs(state, nextState, docs, command) {
   const c = context(state, docs, command.programmeId);
   requireParity(state, docs, c.programme.id);
   const changedRuns = new Set(command.type === 'times.set' ? command.changes.map(change => change.runId) : []);
-  const result = recalculateManualRs(nextState, c.programme.id, clone(c.raw), changedRuns);
+  let result;
+  if (c.raw.manualTimingLink) {
+    requireValue(command.type === 'entries.setStatus' && command.masterProgrammeId === c.programme.linkedTiming?.masterProgrammeId,
+      'Review linked RS timing changes from the NR master.');
+    const candidate = clone(c.raw);
+    for (const id of command.entryIds) {
+      const entry = only(state.entries, item => item.id === id && item.programmeId === c.programme.id,
+        'The selected RS crew is missing.');
+      only(candidate.entries, item => item.car === entry.car, 'The selected RS car is missing.').status = command.status;
+    }
+    clearRsFinality(candidate);
+    result = syncManualLink(candidate, context(state, docs, command.masterProgrammeId).raw, docs['data/people.json']);
+  } else result = recalculateManualRs(nextState, c.programme.id, clone(c.raw), changedRuns);
   c.seasonDoc.rallyesport.results[c.seasonDoc.rallyesport.results.indexOf(c.raw)] = result;
   return [c.programme.id];
 }
 
 function applyStandaloneRs(state, nextState, docs, command) {
   const c = context(state, docs, command.programmeId);
-  requireValue(c.mode === 'RS' && (command.type === 'entries.setStatus' ||
+  requireValue(c.mode === 'RS' && (manualRs(c.raw) || command.type === 'entries.setStatus' ||
     !c.programme.linkedTiming && !c.raw.nrRoundId),
   'Linked or legacy-reused RS timing must be reviewed through its NR master.');
   if (manualRs(c.raw))
@@ -555,6 +689,33 @@ function applyStandaloneRs(state, nextState, docs, command) {
   return [c.programme.id];
 }
 
+function cancelManualRsStage(state, nextState, docs, command) {
+  const c = context(state, docs, command.programmeId);
+  requireValue(c.mode === 'RS' && manualRs(c.raw) && !c.raw.manualTimingLink && !c.programme.linkedTiming,
+    'Only an independent manual RS stage can be cancelled here.');
+  requireValue(command.patch && Object.keys(command.patch).sort().join(',') === 'included,status' &&
+    command.patch.included === false && command.patch.status === 'cancelled',
+  'Review an explicitly cancelled and excluded RS stage.');
+  requireParity(state, docs, c.programme.id);
+  const run = only(c.programme.runs, item => item.id === command.runId && item.included && !item.retired && item.status === 'run',
+    'The cancelled stage is missing or not active.');
+  requireValue(c.raw.stages.length > 1, 'At least one stage must remain in the classification.');
+  const saved = savedAdjustmentEntries(state, docs, c);
+  requireValue(!saved.some(entry => entry.penalties.some(item => item.scope === 'stage' && item.runId === run.id)),
+    'Saved adjustment evidence refers to this stage. Review that evidence before cancellation.');
+  const index = c.raw.stages.findIndex(stage => stage.id === run.sourceEvidence?.originalStageId);
+  requireValue(index >= 0, 'The cancelled stage is absent from the source classification.');
+  const result = recalculateManualRs(nextState, c.programme.id, clone(c.raw));
+  result.stages.splice(index, 1);
+  result.entries.forEach(entry => {
+    entry.times.splice(index, 1);
+    if (Array.isArray(entry.stagePos)) entry.stagePos.splice(index, 1);
+    if (Array.isArray(entry.timeEvidence)) entry.timeEvidence.splice(index, 1);
+  });
+  c.seasonDoc.rallyesport.results[c.seasonDoc.rallyesport.results.indexOf(c.raw)] = result;
+  return { c, saved };
+}
+
 function applyAdjustment(before, after, docs, command) {
   const entry = only(after.entries, item => item.id === command.entryId, 'The adjustment crew is missing.');
   const c = context(before, docs, entry.programmeId);
@@ -569,17 +730,28 @@ function applyAdjustment(before, after, docs, command) {
     total += time(adjustment.value);
   }
   requireValue(total >= 0n, 'The combined penalty cannot be negative in the existing classification.');
+  const manual = c.mode === 'RS' && manualRs(c.raw);
   const precision = c.mode === 'RS' ? c.raw.timingCalculation?.precision : 1;
-  requireValue(Number.isInteger(precision) && precision >= 0 && precision <= 3,
-    'This classification does not support a reviewed penalty correction.');
-  requireValue(total % (10n ** BigInt(6 - precision)) === 0n,
-    `The combined penalty must fit the classification precision (${precision} decimal places).`);
+  if (!manual) {
+    requireValue(Number.isInteger(precision) && precision >= 0 && precision <= 3,
+      'This classification does not support a reviewed penalty correction.');
+    requireValue(total % (10n ** BigInt(6 - precision)) === 0n,
+      `The combined penalty must fit the classification precision (${precision} decimal places).`);
+  }
   const existing = only(c.raw.entries, item => String(item.car) === String(entry.car),
     'The adjustment car is missing or ambiguous.');
   const oldValue = c.mode === 'NR' ? existing.pen : existing.penalty;
   if ((time(oldValue) || 0n) !== total) {
     let value = formatDuration(total);
-    if (c.mode === 'RS') {
+    if (manual) {
+      const result = clone(c.raw);
+      only(result.entries, item => String(item.car) === String(entry.car),
+        'The adjustment car is missing or ambiguous.').penalty = value;
+      clearRsFinality(result);
+      c.seasonDoc.rallyesport.results[c.seasonDoc.rallyesport.results.indexOf(c.raw)] = c.raw.manualTimingLink ?
+        syncManualLink(result, context(before, docs, c.programme.linkedTiming.masterProgrammeId).raw, docs['data/people.json']) :
+        recalculateManualRs(after, c.programme.id, result);
+    } else if (c.mode === 'RS') {
       const parts = value.split('.');
       value = parts[0] + (precision ? '.' + (parts[1] || '').padEnd(precision, '0') : '');
       const result = resultOrThrow(E.correctRallyeSportTiming(c.raw, [{ car: entry.car, penalty: value }]));
@@ -601,14 +773,15 @@ function applyNr(state, docs, command) {
   const c = context(state, docs, command.programmeId);
   requireValue(c.mode === 'NR' && !c.programme.linkedTiming, 'Choose an independent NR master classification.');
   requireParity(state, docs, c.programme.id);
-  const dependencies = (c.seasonDoc.rallyesport?.results || []).filter(result => result.nrRoundId === c.sourceId);
+  const associated = (c.seasonDoc.rallyesport?.results || []).filter(result => result.nrRoundId === c.sourceId);
+  const dependencies = associated.filter(result => !manualRs(result) || result.manualTimingLink);
   const targets = dependencies.map(raw => {
-    requireValue(raw.timingCalculation?.linked, 'A legacy RS result references this NR round without a reviewed ongoing link.');
+    const link = raw.manualTimingLink || raw.timingCalculation?.linked;
+    requireValue(link, 'A legacy RS result references this NR round without a reviewed ongoing link.');
     const target = only(state.programmes, item => item.sourceEvidence?.sourceId === raw.id &&
       item.linkedTiming?.masterProgrammeId === c.programme.id, 'A linked RS result is missing from the v2 draft.');
     const mapping = linkedMapping(state, c.programme, target);
-    requireValue(same(mapping.stages, raw.timingCalculation.linked.stages) &&
-      same(mapping.entries, raw.timingCalculation.linked.entries),
+    requireValue(same(mapping.stages, link.stages) && same(mapping.entries, link.entries),
     'The reviewed v2 and existing NR-to-RS mappings differ.');
     requireParity(state, docs, target.id);
     return { raw, target };
@@ -637,6 +810,9 @@ function applyNr(state, docs, command) {
     'Only an explicitly cancelled, excluded NR stage is supported.');
     const run = only(c.programme.runs, item => item.id === command.runId && item.included && !item.retired && item.status === 'run',
       'The cancelled stage is missing or not active.');
+    requireValue(!associated.some(result => manualRs(result) && !result.manualTimingLink &&
+      result.stages.some(stage => stage.nrStage === run.label)),
+      'An independent RS snapshot maps this stage. Review that association before cancelling the NR stage.');
     const affectedRuns = [{ programmeId: c.programme.id, runId: run.id }].concat(targets.flatMap(({ target }) =>
       target.linkedTiming.runs.filter(mapping => mapping.masterRunId === run.id)
         .map(mapping => ({ programmeId: target.id, runId: mapping.targetRunId }))));
@@ -651,9 +827,10 @@ function applyNr(state, docs, command) {
   const nr = resultOrThrow(E.correctNrTiming(c.raw, edited));
   docs[c.roundPath] = nr;
   for (const { raw } of targets) {
-    const cancelled = raw.timingCalculation.linked.stages.filter(stage => !nr.stages.includes(stage.nrStage)).map(stage => stage.nrStage);
-    const synchronized = resultOrThrow(E.syncLinkedRallyeSportTiming(raw, nr, docs['data/people.json'],
-      { cancelledNrStages: cancelled }));
+    const synchronized = raw.manualTimingLink ? syncManualLink(raw, nr, docs['data/people.json']) :
+      resultOrThrow(E.syncLinkedRallyeSportTiming(raw, nr, docs['data/people.json'], {
+        cancelledNrStages: raw.timingCalculation.linked.stages.filter(stage => !nr.stages.includes(stage.nrStage)).map(stage => stage.nrStage)
+      }));
     c.seasonDoc.rallyesport.results[c.seasonDoc.rallyesport.results.indexOf(raw)] = synchronized;
   }
   if (c.seasonDoc.msa) c.seasonDoc.msa.confirmedRounds = (c.seasonDoc.msa.confirmedRounds || []).filter(id => id !== c.sourceId);
@@ -666,15 +843,30 @@ function reviewLegacyTiming({ archive, documents, revision, operations }) {
   const docs = clone(documents);
   let state = importWorkingTiming(archive, docs);
   const reasons = [];
+  let description;
+  let reanchoredAdjustments = false;
+  let manualSourceRetention;
   for (const operation of operations) {
     const command = operation && operation.command;
-    requireValue(command && ['programme.linkTiming', 'programme.detachTiming', 'linked.run.add', 'linked.entry.add', 'nr.run.add', 'nr.entry.add', 'rs.run.add', 'rs.entry.add', 'entries.setStatus', 'times.set', 'run.update', 'penalty.add', 'penalty.setActive'].includes(command.type),
+    requireValue(command && ['programme.linkTiming', 'programme.detachTiming', 'rs.snapshot.update', 'linked.run.add', 'linked.entry.add', 'nr.run.add', 'nr.entry.add', 'rs.run.add', 'rs.entry.add', 'entries.setStatus', 'times.set', 'run.update', 'penalty.add', 'penalty.setActive'].includes(command.type),
       'This v2 operation is not supported by the existing timing workflow.');
     requireValue(typeof operation.reason === 'string' && operation.reason.trim() &&
       operation.reason.length <= 150 && !/[\u0000-\u001f\u007f]/.test(operation.reason),
     'Record a concise reason for each timing change.');
     if (['times.set', 'entries.setStatus', 'penalty.add', 'penalty.setActive'].includes(command.type)) requireValue(command.reason === operation.reason,
       'The v2 correction and History reasons must match.');
+    if (command.type === 'rs.snapshot.update') {
+      requireValue(command.reason === operation.reason, 'The snapshot and History reasons must match.');
+      const updated = updateManualSnapshot(state, docs, command);
+      const next = importWorkingTiming(createTimingBaseline(docs, revision, Number(updated.target.season.year)), docs);
+      const nextTarget = next.programmes.find(item => item.id === updated.target.programme.id);
+      requireValue(nextTarget && same(nextTarget.staleAdjustments || [], updated.target.programme.staleAdjustments || []),
+        'This copy or remapping would invalidate saved RS adjustment evidence. Reconcile those adjustments before continuing.');
+      state = next;
+      description = updated.description;
+      reasons.push(operation.reason.trim());
+      continue;
+    }
     if (command.type === 'entries.setStatus') {
       requireValue(['classified', 'DNF', 'DNS'].includes(command.status),
         'Choose an explicit classified, DNF or DNS status supported by this classification.');
@@ -693,10 +885,34 @@ function reviewLegacyTiming({ archive, documents, revision, operations }) {
       'Choose the reviewed NR master and linked RS classification.');
       requireParity(state, docs, master.programme.id);
       requireParity(state, docs, target.programme.id);
-      const result = resultOrThrow(E.detachRallyeSportTiming(target.raw, master.raw, docs['data/people.json']));
+      let result;
+      let records = [];
+      if (target.raw.manualTimingLink) {
+        requireValue(!manualSourceRetention, 'Review one manual source retention at a time.');
+        manualSourceRetention = { year: Number(target.season.year), resultId: target.sourceId,
+          actor: operation.actor, at: operation.at, operationId: operation.id, reason: operation.reason.trim() };
+        docs[AI.preparationPath] = AI.retainWorkingManualSource(docs, manualSourceRetention);
+        records = savedAdjustmentEntries(state, docs, target);
+        const activeKeys = new Set(target.raw.stages.map(stage => stage.id));
+        requireValue(!records.some(entry => entry.penalties.some(item => item.scope === 'stage' &&
+          !activeKeys.has(stageKey(only(target.programme.runs, run => run.id === item.runId, 'An adjustment stage is missing.'))))),
+        'Saved adjustment evidence refers to a cancelled stage. Use History to review it before unlinking.');
+        result = clone(target.raw);
+        delete result.manualTimingLink;
+        delete result.timingKeys;
+        delete result.nrRoundId;
+        result.stages.forEach(stage => { delete stage.nrStage; });
+        clearRsFinality(result);
+      } else result = resultOrThrow(E.detachRallyeSportTiming(target.raw, master.raw, docs['data/people.json']));
       target.seasonDoc.rallyesport.results[target.seasonDoc.rallyesport.results.indexOf(target.raw)] = result;
       const updatedArchive = createTimingBaseline(docs, revision, Number(target.season.year));
-      state = importWorkingTiming(updatedArchive, docs);
+      let updated = importWorkingTiming(updatedArchive, docs);
+      if (records.length) {
+        reanchorStructuralAdjustments(updated, docs, target, records);
+        reanchoredAdjustments = true;
+        updated = importWorkingTiming(createTimingBaseline(docs, revision, Number(target.season.year)), docs);
+      }
+      state = updated;
       requireParity(state, docs, target.programme.id);
       reasons.push(operation.reason.trim());
       continue;
@@ -709,6 +925,7 @@ function reviewLegacyTiming({ archive, documents, revision, operations }) {
       requireValue(master.mode === 'NR' && target.mode === 'RS' &&
         target.programme.linkedTiming?.masterProgrammeId === master.programme.id,
       'Choose the reviewed NR master and linked RS classification.');
+      requireValue(!target.raw.manualTimingLink, 'Unlink the manual RS classification before changing its stage programme, then review a new link.');
       requireParity(state, docs, master.programme.id);
       requireParity(state, docs, target.programme.id);
       const run = only(master.programme.runs, item => item.id === command.masterRunId &&
@@ -730,6 +947,7 @@ function reviewLegacyTiming({ archive, documents, revision, operations }) {
       requireValue(master.mode === 'NR' && target.mode === 'RS' &&
         target.programme.linkedTiming?.masterProgrammeId === master.programme.id,
       'Choose the reviewed NR master and linked RS classification.');
+      requireValue(!target.raw.manualTimingLink, 'Unlink the manual RS classification before adding an RS crew, then review a new link.');
       requireParity(state, docs, master.programme.id);
       requireParity(state, docs, target.programme.id);
       const entry = only(state.entries, item => item.id === command.masterEntryId &&
@@ -753,9 +971,10 @@ function reviewLegacyTiming({ archive, documents, revision, operations }) {
       requireValue(typeof command.label === 'string' && !master.programme.runs.some(run =>
         run.label.toLocaleLowerCase() === command.label.toLocaleLowerCase()),
       'Choose a distinct stage label.');
-      const targets = (master.seasonDoc.rallyesport?.results || []).filter(item => item.nrRoundId === master.sourceId)
+      const targets = (master.seasonDoc.rallyesport?.results || []).filter(item =>
+        item.nrRoundId === master.sourceId && (!manualRs(item) || item.manualTimingLink))
         .map(raw => {
-          requireValue(raw.timingCalculation?.linked,
+          requireValue(raw.manualTimingLink || raw.timingCalculation?.linked,
             'An RS result references this NR round without a reviewed ongoing link.');
           const target = only(state.programmes, item => item.sourceEvidence?.sourceId === raw.id &&
             item.linkedTiming?.masterProgrammeId === master.programme.id,
@@ -808,9 +1027,10 @@ function reviewLegacyTiming({ archive, documents, revision, operations }) {
         value && Object.keys(value).sort().join(',') === 'runId,time' && value.runId === runs[i].id &&
         (value.time === null || typeof value.time === 'string')),
       'Enter one observation for each active stage in order.');
-      const targets = (master.seasonDoc.rallyesport?.results || []).filter(item => item.nrRoundId === master.sourceId)
+      const targets = (master.seasonDoc.rallyesport?.results || []).filter(item =>
+        item.nrRoundId === master.sourceId && (!manualRs(item) || item.manualTimingLink))
         .map(raw => {
-          requireValue(raw.timingCalculation?.linked,
+          requireValue(raw.manualTimingLink || raw.timingCalculation?.linked,
             'An RS result references this NR round without a reviewed ongoing link.');
           const target = only(state.programmes, item => item.sourceEvidence?.sourceId === raw.id &&
             item.linkedTiming?.masterProgrammeId === master.programme.id,
@@ -837,9 +1057,10 @@ function reviewLegacyTiming({ archive, documents, revision, operations }) {
         command.reason === operation.reason && Array.isArray(command.values),
       'Review the new stage, each crew observation and the reason.');
       const target = context(state, docs, command.programmeId);
-      requireValue(target.mode === 'RS' && !target.programme.linkedTiming && !target.raw.nrRoundId,
+      requireValue(target.mode === 'RS' && !target.programme.linkedTiming && (!target.raw.nrRoundId || manualRs(target.raw)),
         'Choose an independent RS classification.');
       requireParity(state, docs, target.programme.id);
+      const saved = savedAdjustmentEntries(state, docs, target);
       const entries = state.entries.filter(item => item.programmeId === target.programme.id);
       const values = command.values.map(value => {
         requireValue(value && Object.keys(value).sort().join(',') === 'entryId,time' &&
@@ -853,6 +1074,11 @@ function reviewLegacyTiming({ archive, documents, revision, operations }) {
       target.seasonDoc.rallyesport.results[target.seasonDoc.rallyesport.results.indexOf(target.raw)] = result;
       const updatedArchive = createTimingBaseline(docs, revision, Number(target.season.year));
       state = importWorkingTiming(updatedArchive, docs);
+      if (saved.length) {
+        reanchorStructuralAdjustments(state, docs, target, saved);
+        reanchoredAdjustments = true;
+        state = importWorkingTiming(createTimingBaseline(docs, revision, Number(target.season.year)), docs);
+      }
       requireParity(state, docs, target.programme.id);
       reasons.push(operation.reason.trim());
       continue;
@@ -862,9 +1088,10 @@ function reviewLegacyTiming({ archive, documents, revision, operations }) {
         command.reason === operation.reason && Array.isArray(command.times),
       'Review the new car, crew, class, status and stage times.');
       const target = context(state, docs, command.programmeId);
-      requireValue(target.mode === 'RS' && !target.programme.linkedTiming && !target.raw.nrRoundId,
+      requireValue(target.mode === 'RS' && !target.programme.linkedTiming && (!target.raw.nrRoundId || manualRs(target.raw)),
         'Choose an independent RS classification.');
       requireParity(state, docs, target.programme.id);
+      const saved = savedAdjustmentEntries(state, docs, target);
       const people = docs['data/people.json'], index = E.peopleIndex(people), manual = manualRs(target.raw);
       const person = (id, optional) => {
         if (optional && id === '') return null;
@@ -897,18 +1124,49 @@ function reviewLegacyTiming({ archive, documents, revision, operations }) {
       target.seasonDoc.rallyesport.results[target.seasonDoc.rallyesport.results.indexOf(target.raw)] = result;
       const updatedArchive = createTimingBaseline(docs, revision, Number(target.season.year));
       state = importWorkingTiming(updatedArchive, docs);
+      if (saved.length) {
+        reanchorStructuralAdjustments(state, docs, target, saved);
+        reanchoredAdjustments = true;
+        state = importWorkingTiming(createTimingBaseline(docs, revision, Number(target.season.year)), docs);
+      }
       requireParity(state, docs, target.programme.id);
       reasons.push(operation.reason.trim());
       continue;
     }
+    const linkTarget = command.type === 'programme.linkTiming' && context(state, docs, command.targetProgrammeId);
+    const linkAdjustments = linkTarget ? savedAdjustmentEntries(state, docs, linkTarget) : [];
     const applied = applyCommand(state, command, { operationId: operation.id, actor: operation.actor, at: operation.at });
     requireValue(applied.changed, 'The v2 operation did not change the draft.');
-    const affected = ['penalty.add', 'penalty.setActive'].includes(command.type) ? applyAdjustment(state, applied.state, docs, command) :
+    const manualTiming = command.type === 'times.set' && context(state, docs, command.programmeId);
+    const adjustmentEntries = manualTiming && manualTiming.mode === 'RS' && manualRs(manualTiming.raw) ?
+      savedAdjustmentEntries(state, docs, manualTiming)
+        .filter(entry => command.changes.some(change => change.entryId === entry.id)) : [];
+    const rsCancel = command.type === 'run.update' && context(state, docs, command.programmeId).mode === 'RS';
+    const structural = rsCancel ? cancelManualRsStage(state, applied.state, docs, command) : null;
+    const affected = structural ? [structural.c.programme.id] :
+      ['penalty.add', 'penalty.setActive'].includes(command.type) ? applyAdjustment(state, applied.state, docs, command) :
       command.type === 'programme.linkTiming' ? applyLink(state, docs, command) :
       context(state, docs, command.programmeId).mode === 'RS' ?
         (requireValue(['times.set', 'entries.setStatus'].includes(command.type), 'Independent RS stage cancellation is not supported.'), applyStandaloneRs(state, applied.state, docs, command)) :
         applyNr(state, docs, command);
-    state = applied.state;
+    if (adjustmentEntries.length) {
+      requireValue(!manualTiming.programme.staleAdjustments?.length,
+        'Resolve stale adjustment evidence before correcting this classification.');
+      adjustmentEntries.forEach(entry => saveAdjustments(applied.state, docs, manualTiming.programme.id, entry.id));
+      reanchoredAdjustments = true;
+    }
+    state = structural || command.type === 'programme.linkTiming' && affected.some(id => context(applied.state, docs, id).raw.manualTimingLink) ?
+      importWorkingTiming(createTimingBaseline(docs, revision, archiveYear(archive)), docs) : applied.state;
+    if (linkAdjustments.length) {
+      reanchorStructuralAdjustments(state, docs, linkTarget, linkAdjustments);
+      reanchoredAdjustments = true;
+      state = importWorkingTiming(createTimingBaseline(docs, revision, archiveYear(archive)), docs);
+    }
+    if (structural && structural.saved.length) {
+      reanchorStructuralAdjustments(state, docs, structural.c, structural.saved);
+      reanchoredAdjustments = true;
+      state = importWorkingTiming(createTimingBaseline(docs, revision, archiveYear(archive)), docs);
+    }
     affected.forEach(id => requireParity(state, docs, id));
     reasons.push(operation.reason.trim());
   }
@@ -918,7 +1176,10 @@ function reviewLegacyTiming({ archive, documents, revision, operations }) {
   requireValue(historyMessage.length <= 200, 'The History reasons exceed the existing publish message limit; review smaller batches.');
   const changedPaths = Object.keys(docs).filter(path =>
     !Object.hasOwn(documents, path) || !same(docs[path], documents[path]));
-  return { documents: docs, state, changedPaths, historyMessage,
+  return { documents: docs, state, changedPaths, historyMessage, description,
+    ...(reanchoredAdjustments && changedPaths.includes(AI.preparationPath) ? { category: 'adjustment-reanchor' } :
+      manualSourceRetention ? { category: 'manual-source-retain' } : {}),
+    ...(manualSourceRetention ? { manualSourceRetention } : {}),
     publication: 'Not published. The signed-in admin must review finality and use the existing guarded publish and History path.' };
 }
 

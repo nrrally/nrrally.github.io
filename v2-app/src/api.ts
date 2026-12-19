@@ -40,7 +40,9 @@ async function request<T>(path: string, body?: unknown, bootstrap = false): Prom
       if (error instanceof LocalApiError) throw error;
       const code = error && typeof error === 'object' && 'code' in error && typeof error.code === 'string' ?
         error.code : 'synthetic_error';
-      throw new LocalApiError(error instanceof Error ? error.message : 'The fictional operation failed.', code);
+      const message = error && typeof error === 'object' && 'message' in error &&
+        typeof error.message === 'string' ? error.message : 'The local operation failed.';
+      throw new LocalApiError(message, code);
     }
   }
   assertLocalOrigin();

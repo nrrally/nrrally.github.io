@@ -5,10 +5,12 @@ import { Button, Card, Empty, Field, Notice, StaleFormNotice, fieldText, newId, 
 import FormRecovery from './FormRecovery';
 import Setup from './Setup';
 import People, { VehicleDirectory } from './People';
-import Timing from './Timing';
+import Timing, { SavedEntryDetails } from './Timing';
 import Results from './Results';
 import Recovery from './Recovery';
 import LinkedRounds from './LinkedRounds';
+import Publication from './Publication';
+import type { PublicationActions } from '../server/browser-admin.cjs';
 import { competition, competitionLabel } from './competition';
 import type { FictionalDraftAccess } from './SyntheticDraftBackup';
 
@@ -523,9 +525,16 @@ function Review({ pending, snapshot, busy, onCancel, onCommit, integrated }: {
       <div className="card-heading"><div><p className="eyebrow">{integrated ? 'WORKING-COPY REVIEW' : 'LOCAL REVIEW'}</p>
         <h2 id="review-title">{pending.preview?.description || 'Replace this local draft from backup'}</h2></div></div>
       <p>Revision {pending.operation.expectedRevision}. {integrated ?
-        'This stages reviewed changes in the existing admin. Nothing is published until Review & publish.' :
+        'This stages changes in the working copy. Nothing is published until Review & publish.' :
         'This changes the private local prototype only; it cannot publish.'}</p>
       {integrated && typeof command.reason === 'string' && <p><strong>History reason:</strong> {reviewText(command.reason)}</p>}
+      {pending.preview?.classificationReview && <>
+        <p>These corrections preserve stage times, penalty decisions and class drafts. Review finality again before publishing a previously final result.</p>
+        <div className="table-scroll"><table><thead><tr><th>Classification</th><th>Before</th><th>After</th></tr></thead>
+          <tbody>{pending.preview.classificationReview.map((row, i) =>
+            <tr key={i}><th scope="row">{row.result}</th><td>{row.before}</td><td>{row.after}</td></tr>)}</tbody>
+        </table></div>
+      </>}
       {pending.backup !== undefined && <Notice kind="warning">
         The current local draft will be replaced. A pre-restore copy is retained locally. Existing unfinished timing buffers are not overwritten;
         backed-up buffers must be copied separately after restore.
@@ -676,7 +685,7 @@ function Review({ pending, snapshot, busy, onCancel, onCommit, integrated }: {
       {bioPerson && bioPatch !== undefined && <details open><summary>Biography · {bioPerson.name}</summary>
         <p><strong>Before:</strong> {reviewText(bioPerson.bio || '')}</p>
         <p><strong>After:</strong> {reviewText(bioPatch)}</p>
-        <p>This biography becomes public when the existing admin publishes it.</p>
+        <p>This biography becomes public only after Review &amp; publish.</p>
       </details>}
       {identityPerson && <details open><summary>Current name and spellings</summary>
         <p><strong>Name:</strong> {identityPerson.name}</p>
@@ -693,7 +702,7 @@ function Review({ pending, snapshot, busy, onCancel, onCommit, integrated }: {
             <td>{show(row.pos)}</td><td>{show(row.classPos)}</td><td>{row.times.map(show).join(' · ')}</td>
             <td>{row.stagePos.map(show).join(' · ')}</td><td>{show(row.penalty)}</td><td>{show(row.total)}</td></tr>)}</tbody>
         </table></div>
-        <p>The existing admin's final Review &amp; publish remains required. Source links and documents are optional.</p>
+        <p>Use Review &amp; publish to make the classification public. Source links and documents are optional.</p>
       </details>}
       {typeof command.dataUrl === 'string' && command.dataUrl.startsWith('data:image/') &&
         <details><summary>Selected local photo</summary><img className="person-photo" src={command.dataUrl} alt="Selected local photo" /></details>}
@@ -860,7 +869,7 @@ function Overview({ ctx, navigate }: { ctx: AppContext; navigate: (page: string)
         'Prepare the rally once, then enter stage times into a ready-made grid. Results, positions and points are calculated from the inputs.'}</p>
     </div>
     <Notice kind="warning">{ctx.integrated ?
-      'Existing admin working copy. Private rally preparation and reviewed classification, timing and NR to RS link changes are integrated. Other tasks remain in the existing admin. Nothing changes publicly until Review & publish.' :
+      'Changes remain in the working copy until you publish them through Review & publish.' :
       <><strong>Offline prototype only.</strong> No connection to the live site, no publishing, and no AI importer.
       This is a working draft, not an official results system.</>}</Notice>
     <div className="stats">
@@ -904,9 +913,11 @@ function Overview({ ctx, navigate }: { ctx: AppContext; navigate: (page: string)
 }
 
 function EntryListOnly({ ctx }: { ctx: AppContext }) {
+  const programme = ctx.programme;
   return <Card title={`Working entry list · ${ctx.programme?.name || ''}`}>
     <Notice kind="warning">This is an entry list, not a start list or classification. No stage times,
-      results or points are inferred. Use the existing admin to manage entries or create a classification.</Notice>
+      results or points are inferred. Edit the evidence or start a results worksheet from the rally schedule.</Notice>
+    {programme && <Button onClick={() => ctx.openProgramme(programme.id, 'setup')}>Open rally setup</Button>}
     <div className="table-scroll"><table><thead><tr><th>Car</th><th>Driver</th><th>Co-driver</th>
       <th>Class</th><th>Vehicle</th></tr></thead><tbody>
       {ctx.entries.map(entry => <tr key={entry.id}><td>{show(entry.car)}</td><td>{show(entry.driverLabel)}</td>
@@ -932,31 +943,64 @@ function linkedView(ctx: AppContext): AppContext {
     const cells: Entry['cells'] = {};
     for (const mapping of link.runs) {
       const cell = source?.cells[mapping.masterRunId];
-      if (cell) cells[mapping.targetRunId] = cell;
+      if (cell && !(programme.manualTimingLinked && entry.status === 'DNS')) cells[mapping.targetRunId] = cell;
     }
     return { ...entry, cells };
   });
   return { ...ctx, programme: { ...programme, runs }, entries };
 }
 
-function LinkedReadOnly({ ctx }: { ctx: AppContext }) {
+function SavedStageLabel({ ctx }: { ctx: AppContext }) {
+  const programme = ctx.programme;
+  if (!programme) return null;
+  const active = programme.runs.filter(run => run.included && !run.retired && run.status === 'run');
+  const isNr = competition(ctx.season?.league || '') === 'NR';
+  return <details>
+    <summary>Correct a saved stage label</summary>
+    <p>Changes the label, not the times or stage order. Any affected NR references are updated in the same review.</p>
+    <form className="form-grid" onSubmit={event => {
+      event.preventDefault();
+      const element = event.currentTarget, form = new FormData(element);
+      const selected = active.find(run => run.id === String(form.get('run')));
+      if (!selected) return;
+      void ctx.propose({ type: 'classification.correct', programmeId: programme.id,
+        reason: String(form.get('reason') || '').trim(), change: { kind: 'stage',
+          id: isNr ? selected.label : selected.sourceEvidence?.originalStageId,
+          label: String(form.get('label') || '').trim() } }, () => element.reset());
+    }}>
+      <label>Stage to rename<select name="run" required defaultValue="">
+        <option value="">Choose a stage</option>{active.map(run => <option key={run.id} value={run.id}>{run.label}</option>)}</select></label>
+      <label>Corrected stage label<input name="label" required maxLength={40} /></label>
+      <label>Reason for stage label correction<input name="reason" required maxLength={150} /></label>
+      <Button disabled={ctx.busy || !active.length}>Review stage label</Button>
+    </form>
+  </details>;
+}
+
+function LinkedReadOnly({ ctx, corrections }: { ctx: AppContext; corrections?: 'stage' | 'crew' }) {
+  const [selectedId, setSelectedId] = useState('');
   const programme = ctx.programme, link = programme?.linkedTiming;
   if (!programme || !link) return null;
   const master = ctx.snapshot.state.programmes.find(item => item.id === link.masterProgrammeId);
   const rally = ctx.snapshot.state.events.find(item => item.id === programme.eventId);
   return <div className="stack">
     <Card title={`Linked RS round · ${programme.name}`}>
-      <Notice kind="warning">This RS round is view-only here. Its stage timing comes from the NR master;
-        competition-specific edits are made from the NR master.</Notice>
+      <Notice kind="warning">This RS round is view-only here for stage timing. Its times and shared crew identities
+        come from the NR master. RS car numbers, vehicles and stage labels can be corrected separately.</Notice>
       <p>Round date: {show(programme.date ?? rally?.date)}{programme.date === undefined ? ' (rally default)' : ''}
         {' · '}Round location: {show(programme.venue ?? rally?.venue)}{programme.venue === undefined ? ' (rally default)' : ''}</p>
       <Button onClick={() => ctx.openProgramme(link.masterProgrammeId, 'setup')}>Open NR master · {master?.name || 'programme'}</Button>
       <div className="table-scroll"><table><thead><tr><th>Entrant</th><th>Status</th><th>Class</th>
         {programme.runs.map(run => <th key={run.id}>{run.label}{!run.included ? ' · excluded' : ''}</th>)}</tr></thead>
-        <tbody>{ctx.entries.map(entry => <tr key={entry.id}><td>{show(entry.car)} · {entry.driverLabel}</td>
+        <tbody>{ctx.entries.map(entry => <tr key={entry.id}><td>{corrections === 'crew' ?
+          <Button type="button" variant="quiet" onClick={() => setSelectedId(entry.id)}>{show(entry.car)} · {entry.driverLabel}</Button> :
+          <>{show(entry.car)} · {entry.driverLabel}</>}</td>
           <td>{entry.status}</td><td>{show(entry.className)}</td>
           {programme.runs.map(run => <td key={run.id}>{show(entry.cells[run.id]?.value)}</td>)}</tr>)}</tbody>
       </table></div>
+      {corrections === 'stage' && <SavedStageLabel ctx={ctx} />}
+      {corrections === 'crew' && ctx.entries.filter(entry => entry.id === selectedId).map(entry =>
+        <SavedEntryDetails key={entry.id} ctx={ctx} entry={entry} onSaved={() => setSelectedId('')} />)}
     </Card>
   </div>;
 }
@@ -974,8 +1018,7 @@ function WorkingSetup({ ctx }: { ctx: AppContext }) {
     <Card title={programme.name}>
       <p>Existing stage programme: {programme.runs.map(run =>
         `${run.label} (${run.status}, ${run.included ? 'included' : 'excluded'})`).join(' · ')}</p>
-      <Notice>Other classification changes and some sporting settings remain in the existing admin.
-        No 2027 rules are assumed.</Notice>
+      <Notice>The workspace does not assume 2027 rules. Check season scoring settings before publishing points.</Notice>
       {(isNr || independentRs) && <details>
         <summary>Add a crew to this {isNr ? 'NR' : 'RS'} classification</summary>
         <p>Choose the competitors and enter the class, status and stage times. Existing observations are retained;
@@ -1050,18 +1093,21 @@ function WorkingSetup({ ctx }: { ctx: AppContext }) {
           <Button disabled={ctx.busy || !ctx.entries.length}>Review new RS stage</Button>
         </form>
       </details>}
-      {competition(ctx.season?.league || '') === 'NR' && <form className="form-grid" onSubmit={event => {
+      {(isNr || independentRs && programme.nrSnapshot) && <form className="form-grid" onSubmit={event => {
         event.preventDefault();
         void ctx.propose({ type: 'run.update', programmeId: programme.id, runId, reason,
           patch: { included: false, status: 'cancelled' } }, () => { setRunId(''); setReason(''); });
       }}>
-        <label>NR stage to cancel<select aria-label="NR stage to cancel" required value={runId} onChange={event => setRunId(event.target.value)}>
+        <label>{isNr ? 'NR' : 'RS'} stage to cancel<select aria-label={`${isNr ? 'NR' : 'RS'} stage to cancel`} required value={runId} onChange={event => setRunId(event.target.value)}>
           <option value="">Choose an active stage</option>{active.map(run =>
             <option key={run.id} value={run.id}>{run.label}</option>)}</select></label>
         <label>Cancellation reason<input required maxLength={150} value={reason}
           onChange={event => setReason(event.target.value)} /></label>
+        {!isNr && <p>Removes the stage from this classification; its previous observations remain in History.
+          Saved adjustments on this stage need review first.</p>}
         <Button disabled={ctx.busy || active.length < 2}>Review stage cancellation</Button>
       </form>}
+      <SavedStageLabel ctx={ctx} />
     </Card>
     <LinkedRounds ctx={ctx} />
   </div>;
@@ -1069,9 +1115,11 @@ function WorkingSetup({ ctx }: { ctx: AppContext }) {
 
 export default function App({ draftAccess, administration }: {
   draftAccess?: FictionalDraftAccess; administration?: {
-    close(publishReview: boolean): void; handoff(programmeId: string): void; handoffSeason(seasonId: string): void;
-    openLegacy(section: 'person' | 'competitors' | 'site' | 'history' | 'backups',
-      sourceId?: string, selectedYear?: string): void
+    close(): void; signOut(): Promise<void>; publication: PublicationActions;
+    openImport(year: number): Promise<boolean>;
+    openIdentity(year: number, id: string): Promise<boolean>;
+    openSettings(year: number, area: 'site' | 'season'): Promise<boolean>;
+    openResultsImport(year: number): Promise<boolean>;
   }
 }) {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
@@ -1241,23 +1289,23 @@ export default function App({ draftAccess, administration }: {
   if (loadError) return <main className="fatal"><Notice kind="error">{loadError}</Notice>
     <p>{administration ? 'Return to the existing admin and reload its current working copy.' :
       'Start the prototype with its local launcher. It cannot be opened directly as a file or connected to production.'}</p>
-    {administration && <Button onClick={() => administration.close(false)}>Return to existing admin</Button>}</main>;
+    {administration && <Button onClick={() => administration.close()}>Return to existing admin</Button>}</main>;
   if (!snapshot) return <main className="fatal"><p>{administration ? 'Opening the admin working copy…' : 'Opening the local draft…'}</p></main>;
-  function openLegacy(section: 'person' | 'competitors' | 'site' | 'history' | 'backups', sourceId?: string) {
-    try { administration?.openLegacy(section, sourceId, season?.year || undefined); }
-    catch (error) { notify(error instanceof Error ? error.message : 'Could not open the existing admin.', 'error'); }
+  async function openAdvanced(open: () => Promise<boolean>) {
+    setBusy(true);
+    try {
+      if (await open()) {
+        await refresh();
+        setPage('publication');
+      }
+    } catch (error) {
+      notify(error && typeof error === 'object' && 'message' in error && typeof error.message === 'string'
+        ? error.message : 'Could not open the advanced tool.', 'error');
+    } finally { setBusy(false); }
   }
   const ctx: AppContext = { snapshot, season, programme, entries, integrated: Boolean(administration),
     busy: busy || blocked || intents.length > 0 || Boolean(pending),
-    propose, refresh, notify, openProgramme, openSeason: id => { setSeasonId(id); setProgrammeId(''); }, restore,
-    handoffPreparation: administration ? id => {
-      try { administration.handoff(id); }
-      catch (error) { notify(error instanceof Error ? error.message : 'Could not open the existing results workflow.', 'error'); }
-    } : undefined,
-    handoffSeason: administration ? id => {
-      try { administration.handoffSeason(id); }
-      catch (error) { notify(error instanceof Error ? error.message : 'Could not open the existing season workflow.', 'error'); }
-    } : undefined };
+    propose, refresh, notify, openProgramme, openSeason: id => { setSeasonId(id); setProgrammeId(''); }, restore };
   const visible = linkedView(ctx);
   return <div className="app-shell">
     <a className="skip-link" href="#main">Skip to content</a>
@@ -1266,12 +1314,15 @@ export default function App({ draftAccess, administration }: {
       <div className="local-badge">{administration ? 'UNPUBLISHED WORKING COPY' : 'LOCAL DRAFT ONLY'}</div>
       <nav aria-label="Administration">
         {pages.map(([id, label]) => <button key={id} type="button" className={page === id ? 'nav-item active' : 'nav-item'}
-          aria-current={page === id ? 'page' : undefined} onClick={() => setPage(id)}>{label}</button>)}
+          aria-current={page === id ? 'page' : undefined} disabled={busy} onClick={() => setPage(id)}>{label}</button>)}
       </nav>
       {administration ? <div className="stack">
-        <Button disabled={busy || Boolean(pending)} onClick={() => administration.close(true)}>Review & publish</Button>
-        <Button disabled={busy} onClick={() => administration.close(false)}>Return to existing admin</Button>
-        <p className="side-note">Publishing uses the existing authenticated admin, revision and History.</p>
+        <Button disabled={busy || Boolean(pending)} onClick={() => setPage('publication')}>Review & publish</Button>
+        <Button disabled={busy} onClick={() => {
+          void administration.signOut().catch(error =>
+            notify(error instanceof Error ? error.message : 'Could not sign out.', 'error'));
+        }}>Sign out</Button>
+        <p className="side-note">Publishing records the signed-in administrator and changes in History.</p>
       </div> : <p className="side-note">No live connection.<br />No publishing.</p>}
     </aside>
     <div className="workspace">
@@ -1292,7 +1343,8 @@ export default function App({ draftAccess, administration }: {
         </div>
       </header>
       <main id="main" className="content">
-        {season?.workingCatalogueOnly && <Notice kind="warning">This season shows its working rally calendar for preparation only. Existing classifications and scoring are not shown here; use the existing admin for results and season settings.</Notice>}
+        {season?.workingCatalogueOnly && <Notice>This season currently shows its working calendar. Use Season &amp; rallies to prepare
+          a results worksheet. The calendar alone does not establish a classification or points.</Notice>}
         {administration && season && Number(season.year) > 2026 && !season.workingCatalogueOnly &&
           !season.privatePreparation && <Notice kind="warning">Points are available only when a supported profile is configured.
             Timing changes use the existing review and publish workflow; unsupported rules remain held.</Notice>}
@@ -1318,14 +1370,24 @@ export default function App({ draftAccess, administration }: {
           </div>)}</div>
         </Card>}
         {page === 'overview' && <Overview ctx={ctx} navigate={setPage} />}
+        {page === 'publication' && administration &&
+          <Publication actions={administration.publication} disabled={ctx.busy} onBusy={setBusy} refresh={refresh}
+            scope={ctx.season && !ctx.season.privatePreparation && /^(season:nr:|season:rs:)\d{4}$/.test(ctx.season.id) ?
+              { year: Number(ctx.season.year), mode: ctx.season.id.startsWith('season:rs:') ? 'rs' : 'nr' } : undefined} />}
         {page === 'setup' && (administration ? <><Setup ctx={ctx} />
-          {programme?.linkedTiming ? <LinkedReadOnly ctx={visible} /> :
+          {programme?.linkedTiming ? <LinkedReadOnly key={programme.id} ctx={visible} corrections="stage" /> :
             programme?.sourceEvidence?.sourceStatus === 'entry list only' ? <EntryListOnly ctx={ctx} /> :
-            programme && !programme.privatePreparation ? <WorkingSetup key={programme.id} ctx={ctx} /> : null}</> :
+            programme && !programme.privatePreparation ? <WorkingSetup key={programme.id} ctx={ctx} /> : null}
+            {season && !season.privatePreparation && <details>
+              <summary>Advanced season settings</summary>
+              <Button type="button" disabled={ctx.busy} onClick={() =>
+                void openAdvanced(() => administration.openSettings(Number(season.year), 'season'))}>Open advanced season settings</Button>
+              {season.id.startsWith('season:nr:') && <Button type="button" disabled={ctx.busy} onClick={() =>
+                void openAdvanced(() => administration.openResultsImport(Number(season.year)))}>Import NR classification</Button>}
+            </details>}</> :
           programme?.linkedTiming ? <LinkedReadOnly ctx={visible} /> : <><Setup ctx={ctx} /><LinkedRounds ctx={ctx} /></>)}
         {page === 'people' && (administration ? <><Card title="People & vehicles">
           <Notice>New competitors, names, spellings, biographies, photos and private numbers can be reviewed here.</Notice>
-          <Button type="button" disabled={ctx.busy} onClick={() => openLegacy('competitors')}>Open competitor directory</Button>
           <NewCompetitor ctx={ctx} />
           <div className="table-scroll"><table><thead><tr><th>Name</th><th>Aliases</th><th>Profile</th></tr></thead><tbody>
             {snapshot.state.people.map(person => <tr key={person.id}><td>{person.name}</td>
@@ -1338,8 +1400,9 @@ export default function App({ draftAccess, administration }: {
                   onClick={() => setNumberPersonId(person.id)}>Private numbers</Button>
                 <Button type="button" disabled={ctx.busy} aria-label={`Edit ${person.name} photo`}
                   onClick={() => setPhotoPersonId(person.id)}>Photo</Button>
-                <Button type="button" disabled={ctx.busy} aria-label={`Edit ${person.name} in existing admin`}
-                  onClick={() => openLegacy('person', person.sourceId)}>Edit profile</Button></div>}</td></tr>)}</tbody></table></div>
+                <Button type="button" disabled={ctx.busy} aria-label={`Advanced identity review for ${person.name}`}
+                  onClick={() => void openAdvanced(() => administration.openIdentity(Number(ctx.season?.year), person.sourceId || ''))}>
+                  Advanced identity review</Button></div>}</td></tr>)}</tbody></table></div>
           {snapshot.state.people.filter(person => person.id === bioPersonId).map(person =>
             <BiographyEditor key={person.id} ctx={ctx} person={person} />)}
           {snapshot.state.people.filter(person => person.id === numberPersonId).map(person =>
@@ -1347,23 +1410,34 @@ export default function App({ draftAccess, administration }: {
           {snapshot.state.people.filter(person => person.id === identityPersonId).map(person =>
             <CompetitorIdentityEditor key={person.id} ctx={ctx} person={person} />)}
           {snapshot.state.people.filter(person => person.id === photoPersonId).map(person =>
-            <CompetitorPhotoEditor key={person.id} ctx={ctx} person={person} openBackups={() => openLegacy('backups')} />)}
+            <CompetitorPhotoEditor key={person.id} ctx={ctx} person={person} openBackups={() => setPage('publication')} />)}
         </Card><VehicleDirectory ctx={ctx} /></> : <People ctx={ctx} />)}
         {page === 'timing' && (administration && programme?.sourceEvidence?.sourceStatus === 'entry list only' ? <EntryListOnly ctx={ctx} /> :
-          programme?.linkedTiming ? <LinkedReadOnly ctx={visible} /> :
+          programme?.linkedTiming ? <LinkedReadOnly key={programme.id} ctx={visible} corrections={administration ? 'crew' : undefined} /> :
           <Timing key={programme?.id || 'none'} ctx={ctx} />)}
         {page === 'results' && (administration && programme?.sourceEvidence?.sourceStatus === 'entry list only' ? <EntryListOnly ctx={ctx} /> :
           administration && programme?.privatePreparation ?
           <Card title="Private preparation"><Notice>This draft is not a classification. Open Entries &amp; timing to enter and review actual results in a private worksheet, then create a working classification.</Notice></Card> :
           <Results ctx={visible} />)}
-        {page === 'recovery' && (administration ? <><ActiveRallyEditor ctx={ctx} /><SiteBasicsEditor ctx={ctx} /><SiteLinksEditor ctx={ctx} /><Card title="Existing admin recovery">
-          <Notice>Use the existing protected backups, reviewed publishing and attributed History undo.
-            Unfinished v2 input buffers exist only while this workspace is open; they are not durable backups.</Notice>
+        {page === 'recovery' && (administration ? <><ActiveRallyEditor ctx={ctx} /><SiteBasicsEditor ctx={ctx} /><SiteLinksEditor ctx={ctx} /><Card title="Recovery">
+          <Notice>Review &amp; publish includes working backups and History. Unfinished inputs exist only while this workspace is open; they are not durable backups.</Notice>
+          <Button type="button" disabled={ctx.busy} onClick={() =>
+            void openAdvanced(() => administration.openImport(Number(ctx.season?.year)))}>Open document import</Button>
           <div className="button-row">
-            <Button type="button" disabled={ctx.busy} onClick={() => openLegacy('site')}>Open site content</Button>
-            <Button type="button" disabled={ctx.busy} onClick={() => openLegacy('history')}>Open History</Button>
-            <Button type="button" disabled={ctx.busy} onClick={() => openLegacy('backups')}>Open backups</Button>
+            <Button type="button" disabled={ctx.busy} onClick={() =>
+              void openAdvanced(() => administration.openSettings(Number(ctx.season?.year), 'site'))}>Open advanced site settings</Button>
+            <Button type="button" disabled={ctx.busy} onClick={() => setPage('publication')}>Open review and History</Button>
           </div>
+          <details><summary>Classic admin fallback</summary>
+            <p className="muted">Use only if an exceptional operation is missing or the main workspace cannot complete it.</p>
+            <Button type="button" disabled={ctx.busy} onClick={() => {
+              try { administration.close(); }
+              catch (error) {
+                notify(error && typeof error === 'object' && 'message' in error && typeof error.message === 'string'
+                  ? error.message : 'Could not leave the workspace.', 'error');
+              }
+            }}>Open classic fallback</Button>
+          </details>
         </Card>
           {Boolean(snapshot.state.source.unmatchedClassAssignments?.length) &&
             <Card title="Unmatched class drafts">

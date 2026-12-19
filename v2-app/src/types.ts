@@ -4,6 +4,7 @@ export interface Run {
   included: boolean;
   status: 'planned' | 'run' | 'cancelled' | 'neutralized';
   retired?: boolean;
+  sourceEvidence?: { originalStageId?: string; originalIndex?: number };
 }
 
 export interface Season {
@@ -26,6 +27,13 @@ export interface Season {
 }
 
 export interface Event {
+  worksheetTargets?: Array<{ id: string; label: string; programmeId?: string }>;
+  entryEvidence?: {
+    mode: 'nr' | 'rs';
+    rounds: Array<{ id: string; label: string }>;
+    list: { eventId: string; complete: boolean; roundIds?: string[];
+      source: Record<string, string>; entries: Array<Record<string, string | string[]>> } | null;
+  };
   id: string;
   seasonId: string;
   name: string;
@@ -55,6 +63,8 @@ export interface Programme {
   multiplier: string | null;
   countsForChampionship: boolean | null;
   privatePreparation?: boolean;
+  nrSnapshot?: { roundId: string | null; stages: Record<string, string> };
+  manualTimingLinked?: boolean;
   linkedTiming?: {
     masterProgrammeId: string;
     runs: Array<{ targetRunId: string; masterRunId: string }>;
@@ -344,6 +354,7 @@ export interface ScoringTransitionSnapshot {
   codrivers: Array<{ id: string; name: string; total: string | number | null; rank: number | null }>;
 }
 export interface Preview {
+  classificationReview?: { result: string; before: string; after: string }[];
   revision: number; description: string; changed: boolean; impact: Impact;
   scoringTransition?: { before: ScoringTransitionSnapshot | null; after: ScoringTransitionSnapshot;
     policy: { overallScale: string[]; classScale: string[]; classScales: Record<string, string[]> } | null;
@@ -381,7 +392,5 @@ export interface AppContext {
   notify: (message: string, level?: 'info' | 'success' | 'error') => void;
   openProgramme: (programmeId: string, page?: string) => void;
   openSeason: (seasonId: string) => void;
-  handoffPreparation?: (programmeId: string) => void;
-  handoffSeason?: (seasonId: string) => void;
   restore: (backup: unknown, onSaved?: (snapshot: Snapshot) => void | Promise<void>) => Promise<void>;
 }

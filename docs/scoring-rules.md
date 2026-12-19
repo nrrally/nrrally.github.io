@@ -339,6 +339,12 @@ different existing values for human review, and preserves missing/unmatched RS-o
 The user must confirm before applying; on cancellation or error no RS data is changed.
 This minimizes duplicate time entry without creating live cross-competition coupling.
 
+For an explicitly linked manual RS result from 2027 onward, the NR master
+provides stage observations, not the RS class, status, penalty or scoring rules.
+The current RS classification is recalculated from those observations and its
+own penalty; it is not automatically final. A link does not configure points
+or apply 2026 rules. One-time copies remain independent.
+
 ## AI Import capabilities and limits
 
 The versioned capability profile in `assets/ai-import.js` describes the algorithms above, not all possible future championship rules. Point scales, class IDs/descriptions, class-only exclusions, minimum starts and calendars are configurable. An empty overall scale can express class-only scoring. Co-driver class maps affect the displayed class, not separate co-driver points.

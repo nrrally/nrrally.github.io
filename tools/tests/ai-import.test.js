@@ -290,6 +290,23 @@ test('reviewed calendar edits preserve imported rules evidence without approving
   assert.equal(added[path]._aiImport.calendarReviewedDigest, E.sha256Text(AI.signature(added[path])));
   assert.deepEqual(AI.validateDocuments(added).filter(issue => issue.level === 'error'), []);
 });
+test('working NR rally links preserve other links and reject unsafe edits without changing the source', () => {
+  const { docs } = plan(F.payload('season', 2027));
+  const path = 'data/seasons/2027/season.json', season = docs[path], event = season.events[0];
+  event.links = { entryList: 'https://example.test/entries', noticeboard: 'https://example.test/old-board' };
+  const before = structuredClone(docs);
+  const details = { name: event.name, dates: event.dates || '', venue: event.venue || '' };
+  const links = { noticeboard: 'https://example.test/new-board', results: 'https://example.test/results' };
+  const change = AI.updateWorkingCalendarEvent(docs, 'season:nr:2027', event.id, { ...details, links });
+  assert.deepEqual(change.documents[path].events[0].links, { entryList: event.links.entryList, ...links });
+  assert.deepEqual(change.documents[path].rounds, season.rounds);
+  const cleared = AI.updateWorkingCalendarEvent(change.documents, 'season:nr:2027', event.id,
+    { ...details, links: { noticeboard: '' } });
+  assert.deepEqual(cleared.documents[path].events[0].links, { entryList: event.links.entryList, results: links.results });
+  assert.throws(() => AI.updateWorkingCalendarEvent(docs, 'season:nr:2027', event.id,
+    { ...details, links: { noticeboard: 'javascript:alert(1)' } }), /HTTPS/);
+  assert.deepEqual(docs, before);
+});
 test('future NR results hold points until configured without changing legacy seasons', () => {
   const legacy = plan(F.payload('results', 2026));
   assert.deepEqual(legacy.errors, []);

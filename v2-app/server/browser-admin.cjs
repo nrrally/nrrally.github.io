@@ -10,7 +10,7 @@ const { applyCommand, checkState } = require('./commands.cjs');
 const AI = require('../../assets/ai-import.js');
 const E = require('../../assets/engine.js');
 const MI = require('../../assets/membership-identifiers.js');
-const ADMIN_HOST_CONTRACT = 'nrrally-v2-host-27';
+const ADMIN_HOST_CONTRACT = 'nrrally-v2-host-31';
 const NUMBERS_PATH = 'data/membership-numbers.json';
 const clone = value => JSON.parse(JSON.stringify(value));
 const fail = (message, code = 'unsupported_operation') => {
@@ -77,7 +77,7 @@ function scoringTransition(documents, year, mode) {
 
 function createAdminTransport(host) {
   const intents = new Map(), receipts = new Map(), timing = new Map(), forms = new Map();
-  let scope = { seasonId: 'season:nr:2026', programmeId: '' };
+  let scope;
   function currentFrom(source) {
     const archives = new Map(), sports = new Map();
     if (source.documents['data/seasons/2026/season.json']) {
@@ -132,8 +132,8 @@ function createAdminTransport(host) {
         operation.expectedRevision !== source.revision)
       fail('The working copy changed. Refresh and review this edit again.', 'revision_conflict');
     const command = operation.command;
-    if (!command || !['times.set', 'entries.setStatus', 'programme.linkTiming', 'programme.detachTiming', 'linked.run.add', 'linked.entry.add', 'nr.run.add', 'nr.entry.add', 'rs.run.add', 'rs.entry.add', 'run.update', 'person.update', 'person.create', 'person.numbers', 'person.identity', 'person.photo', 'finality.confirm', 'activeRally.update', 'site.updateBasics', 'site.updateLink', 'penalty.add', 'penalty.setActive', 'penalty.reconcile', 'penalty.reconcileUnmatched', 'season.materialize'].includes(command.type) &&
-        !preparationCommands.has(command.type) && !['calendar.update', 'worksheet.create', 'worksheet.update', 'worksheet.convert', 'worksheet.createCalendar',
+    if (!command || !['classification.correct', 'times.set', 'entries.setStatus', 'programme.linkTiming', 'programme.detachTiming', 'rs.snapshot.update', 'linked.run.add', 'linked.entry.add', 'nr.run.add', 'nr.entry.add', 'rs.run.add', 'rs.entry.add', 'run.update', 'person.update', 'person.create', 'person.numbers', 'person.identity', 'person.photo', 'finality.confirm', 'activeRally.update', 'site.updateBasics', 'site.updateLink', 'penalty.add', 'penalty.setActive', 'penalty.reconcile', 'penalty.reconcileUnmatched', 'season.materialize'].includes(command.type) &&
+        !preparationCommands.has(command.type) && !['calendar.update', 'worksheet.create', 'worksheet.update', 'worksheet.convert', 'worksheet.createCalendar', 'worksheet.start',
           'classAssignment.set', 'classAssignment.removeUnmatched', 'classAssignment.apply', 'simpleScoring.apply'].includes(command.type))
       fail('This operation is not integrated yet. Use the existing admin for this task.');
     const biography = command.type === 'person.update';
@@ -152,14 +152,29 @@ function createAdminTransport(host) {
       (command.type !== 'run.update' || state.programmes.some(item =>
         item.id === command.programmeId && item.privatePreparation));
     const worksheet = ['worksheet.create', 'worksheet.update'].includes(command.type);
+    const worksheetStart = command.type === 'worksheet.start';
     const worksheetConvert = command.type === 'worksheet.convert';
     const calendarWorksheet = command.type === 'worksheet.createCalendar';
     const calendarUpdate = command.type === 'calendar.update';
+    const classificationUpdate = command.type === 'classification.correct';
     const classAssignment = ['classAssignment.set', 'classAssignment.removeUnmatched'].includes(command.type);
     const classApply = command.type === 'classAssignment.apply';
     const simpleScoring = command.type === 'simpleScoring.apply';
     let result;
-    if (simpleScoring || classApply) {
+    if (classificationUpdate) {
+      if (Object.keys(command).sort().join(',') !== 'change,programmeId,reason,type')
+        fail('Choose a classification and review its correction.');
+      const programme = state.programmes.find(item => item.id === command.programmeId && !item.privatePreparation);
+      const season = programme && state.seasons.find(item => item.id === programme.seasonId);
+      const mode = season?.id.startsWith('season:nr:') ? 'nr' : season?.id.startsWith('season:rs:') ? 'rs' : '';
+      if (!programme?.sourceEvidence?.sourceId || !season || !mode) fail('Choose a saved classification.');
+      const spec = { year: Number(season.year), mode, resultId: programme.sourceEvidence.sourceId,
+        change: command.change, reason: command.reason };
+      const change = AI.updateWorkingClassification(source.documents, spec);
+      result = { ...change, state: currentFrom({ ...source, documents: change.documents }).state,
+        category: 'classification-update', classificationUpdate: spec,
+        description: 'Corrected saved classification details' };
+    } else if (simpleScoring || classApply) {
       if (classApply) {
         if (Object.keys(command).sort().join(',') !== 'seasonId,type' || typeof command.seasonId !== 'string')
           fail('Choose a season with saved car-class drafts.');
@@ -186,7 +201,24 @@ function createAdminTransport(host) {
       const spec = { seasonId: event[0].seasonId, eventId: event[0].sourceId, patch: command.patch };
       const change = AI.updateWorkingCalendarEvent(source.documents, spec.seasonId, spec.eventId, spec.patch);
       result = { ...change, state: currentFrom({ ...source, documents: change.documents }).state,
-        category: 'calendar-update', calendarUpdate: spec, description: 'Updated working rally details' };
+        category: 'calendar-update', calendarUpdate: spec,
+        description: Object.hasOwn(spec.patch, 'entryEvidence') ? 'Reviewed rally entry evidence' :
+          Object.hasOwn(spec.patch, 'addRound') ? 'Added an NR calendar round without results' : 'Updated working rally details' };
+    } else if (worksheetStart) {
+      if (Object.keys(command).sort().join(',') !== 'eventId,id,stageCount,targetId,type')
+        fail('Choose an existing rally and round, and enter its stage count.');
+      const event = state.events.find(item => item.id === command.eventId && !item.privatePreparation);
+      const target = event?.worksheetTargets?.find(item => item.id === command.targetId && !item.programmeId);
+      if (!target) fail('That target has changed, already has a worksheet, or does not belong to this rally.');
+      const prepared = reviewPreparation(source, state, { ...operation, command: {
+        type: 'programme.create', id: command.id, eventId: event.id,
+        name: event.seasonId.startsWith('season:nr:') ? `${event.name} · ${target.label}` : event.name,
+        stageCount: command.stageCount
+      } });
+      const next = { ...source, documents: prepared.documents };
+      result = reviewWorksheet(next, currentFrom(next).state,
+        { type: 'worksheet.create', programmeId: command.id, targetId: target.id });
+      result.state = currentFrom({ ...source, documents: result.documents }).state;
     } else if (calendarWorksheet) {
       if (Object.keys(command).sort().join(',') !== 'championship,programmeId,type' ||
           typeof command.programmeId !== 'string' ||
@@ -395,7 +427,8 @@ function createAdminTransport(host) {
     }
     checkScratchTargets([...timing.values()], state, result.state);
     return { source, result, preview: { revision: source.revision, changed: true,
-      description: preparation || worksheet || worksheetConvert || calendarWorksheet || calendarUpdate || biography || personCreate || personNumbers || personIdentity || personPhoto || finality || activeRally || siteBasics || siteLink || reconciliation || materialize || classAssignment || simpleScoring || classApply ? result.description : adjustment ? 'Stage reviewed time adjustment' : command.type === 'times.set' ? 'Stage reviewed timing corrections' : command.type === 'entries.setStatus' ? 'Stage reviewed classification statuses' :
+      description: classificationUpdate || preparation || worksheet || worksheetStart || worksheetConvert || calendarWorksheet || calendarUpdate || biography || personCreate || personNumbers || personIdentity || personPhoto || finality || activeRally || siteBasics || siteLink || reconciliation || materialize || classAssignment || simpleScoring || classApply ? result.description : adjustment ? 'Stage reviewed time adjustment' : command.type === 'times.set' ? 'Stage reviewed timing corrections' : command.type === 'entries.setStatus' ? 'Stage reviewed classification statuses' :
+        command.type === 'rs.snapshot.update' ? result.description :
         command.type === 'programme.linkTiming' ? 'Stage reviewed NR to RS timing link' :
           command.type === 'programme.detachTiming' ? 'Stage reviewed unlink keeping current RS times' :
             command.type === 'nr.entry.add' ? 'Stage reviewed additional NR crew' :
@@ -403,8 +436,9 @@ function createAdminTransport(host) {
             command.type === 'nr.run.add' ? 'Stage reviewed additional NR stage' :
             command.type === 'rs.run.add' ? 'Stage reviewed additional RS stage' :
               command.type === 'linked.run.add' ? 'Stage reviewed additional linked RS stage' :
-              command.type === 'linked.entry.add' ? 'Stage reviewed additional linked RS crew' : 'Stage reviewed NR cancellation',
+              command.type === 'linked.entry.add' ? 'Stage reviewed additional linked RS crew' : 'Stage reviewed stage cancellation',
       impact: simpleScoring || classApply ? { programmes: [], standings: [] } : impact(publicState(state), publicState(result.state)),
+      ...(classificationUpdate ? { classificationReview: result.classificationReview } : {}),
       ...(simpleScoring || classApply || finality ? { scoringTransition: result.scoringTransition } : {}) } };
   }
   async function request(path, body) {
@@ -444,7 +478,9 @@ function createAdminTransport(host) {
     }
     if (path === '/api/scope') {
       if (body !== undefined) scope = { seasonId: String(body.seasonId), programmeId: String(body.programmeId) };
-      return body === undefined ? clone(scope) : { saved: true };
+      return body === undefined ? clone(scope || {
+        seasonId: `season:nr:${host.read(ADMIN_HOST_CONTRACT).selectedYear || 2026}`, programmeId: ''
+      }) : { saved: true };
     }
     if (path === '/api/preview') return review(body).preview;
     if (path === '/api/intents' && body === undefined)
@@ -477,11 +513,12 @@ function createAdminTransport(host) {
             'Reviewed calendar and private worksheet' : ['simpleScoring.apply', 'classAssignment.apply'].includes(body.command.type) ?
             result.description : body.command.reason, category: result.category,
         seasonCreate: result.seasonCreate, worksheetConversion: result.worksheetConversion,
-        calendarWorksheet: result.calendarWorksheet, calendarUpdate: result.calendarUpdate,
+        calendarWorksheet: result.calendarWorksheet, calendarUpdate: result.calendarUpdate, classificationUpdate: result.classificationUpdate,
         simpleScoring: result.simpleScoring, classAssignments: result.classAssignments,
         personCreate: result.personCreate, personNumbers: result.personNumbers,
         personIdentity: result.personIdentity, personPhoto: result.personPhoto, finalityConfirmation: result.finalityConfirmation,
-        activeRallyUpdate: result.activeRallyUpdate, siteBasics: result.siteBasics, siteLink: result.siteLink }, ADMIN_HOST_CONTRACT);
+        activeRallyUpdate: result.activeRallyUpdate, siteBasics: result.siteBasics, siteLink: result.siteLink,
+        manualSourceRetention: result.manualSourceRetention }, ADMIN_HOST_CONTRACT);
       const receipt = { operationId: body.operationId, revision, description: preview.description };
       receipts.set(body.operationId, { operation: JSON.stringify(body), receipt });
       return { receipt };
@@ -519,6 +556,7 @@ function createAdminTransport(host) {
   }
   return {
     request,
+    hasPendingReview: () => intents.size > 0,
     hasUnfinished: () => intents.size > 0 || [...timing.values()].some(buffer => buffer.changes.length) ||
       [...forms.values()].some(buffer => buffer.fields.length)
   };

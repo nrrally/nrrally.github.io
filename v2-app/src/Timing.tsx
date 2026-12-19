@@ -4,6 +4,7 @@ import type { AppContext, Entry, LocalState, PreparationWorksheet, PreparationWo
 import { Button, Card, Empty, Field, Notice, StaleFormNotice, fieldText, newId, orderProgrammeEntries, show, useRecordGuard } from './ui';
 import FormRecovery from './FormRecovery';
 import CompetitorEntry from './CompetitorEntry';
+import { prepareWorksheetImport } from '../server/worksheet-import.cjs';
 
 const cellKey = (entryId: string, runId: string) => JSON.stringify([entryId, runId]);
 type Draft = Record<string, TimingChange>;
@@ -134,7 +135,7 @@ export function AdjustmentEditor({ ctx, entry, onSaved }: { ctx: AppContext; ent
   return <section className="inset">
     <h3>Time adjustments</h3>
     {ctx.integrated && <p>Each adjustment is retained privately with its reason and scope. The classification stores
-      their combined penalty; changes require review and publication in the existing admin.</p>}
+      their combined penalty. Use Review &amp; publish to make changes public.</p>}
     {blocked && <Notice kind="warning">Saved adjustment details no longer match this classification.
       No details were overwritten. Compare the retained details with the current classification. Archiving
       retains the old record privately and treats the current classification aggregate as the starting value.
@@ -218,6 +219,38 @@ export function StatusEditor({ ctx, entry, onSaved, blocked = false }: {
         { masterProgrammeId: ctx.programme.linkedTiming.masterProgrammeId } : {})
     }, onSaved)}>Review status</Button>
   </section>;
+}
+
+export function SavedEntryDetails({ ctx, entry, onSaved }: { ctx: AppContext; entry: Entry; onSaved: () => void }) {
+  const people = ctx.snapshot.state.people.filter(person => person.sourceId && !person.mergedInto);
+  const sourceId = (id: string | null) => people.find(person => person.id === id)?.sourceId || '';
+  const linked = Boolean(ctx.programme?.linkedTiming);
+  return <details><summary>Correct car, crew or vehicle</summary>
+    <p>{linked ? 'Correct the RS car or vehicle here. Correct shared driver and co-driver identities on the NR master.' :
+      'Original values remain in History. Shared crew corrections follow the reviewed NR-to-RS link.'}</p>
+    <form className="form-grid" onSubmit={event => {
+      event.preventDefault();
+      const form = new FormData(event.currentTarget);
+      void ctx.propose({ type: 'classification.correct', programmeId: ctx.programme?.id,
+        reason: fieldText(form, 'reason'), change: { kind: 'entry', car: String(entry.car || ''),
+          newCar: fieldText(form, 'car'), driverId: linked ? sourceId(entry.driverId) : fieldText(form, 'driver'),
+          codriverId: linked ? sourceId(entry.codriverId) :
+            fieldText(form, 'codriver') === '__none__' ? '' : fieldText(form, 'codriver'),
+          vehicle: fieldText(form, 'vehicle') } }, onSaved);
+    }}>
+      <Field label="Corrected car number">{id => <input id={id} name="car" required pattern="[0-9]{1,8}" defaultValue={entry.car || ''} />}</Field>
+      {!linked && <><Field label="Corrected driver">{id => <select id={id} name="driver" required defaultValue={sourceId(entry.driverId)}>
+        <option value="">Select a competitor</option>{people.map(person =>
+          <option key={person.id} value={person.sourceId || ''}>{person.name}</option>)}</select>}</Field>
+      <Field label="Corrected co-driver">{id => <select id={id} name="codriver" required
+        defaultValue={sourceId(entry.codriverId) || (entry.codriverLabel ? '' : '__none__')}>
+        <option value="">Select a competitor or no co-driver</option><option value="__none__">No co-driver</option>{people.map(person =>
+          <option key={person.id} value={person.sourceId || ''}>{person.name}</option>)}</select>}</Field></>}
+      <Field label="Corrected vehicle">{id => <input id={id} name="vehicle" maxLength={200} defaultValue={entry.vehicleLabel || ''} />}</Field>
+      <Field label="Reason for entry correction">{id => <input id={id} name="reason" required maxLength={150} />}</Field>
+      <Button disabled={ctx.busy}>Review entry correction</Button>
+    </form>
+  </details>;
 }
 
 export function EntryEditor({ ctx, entry, onSaved }: { ctx: AppContext; entry: Entry; onSaved: () => void }) {
@@ -508,6 +541,13 @@ function WorksheetEditor({ ctx, worksheet, canConvert }: {
 }) {
   const guard = useRecordGuard(worksheet);
   const [dirty, setDirty] = useState(false);
+  const [importText, setImportText] = useState('');
+  const [importPreview, setImportPreview] = useState<{
+    base: string; worksheet: PreparationWorksheet; warnings: string[]
+  } | null>(null);
+  const [importConfirmed, setImportConfirmed] = useState(false);
+  const importRead = useRef(0);
+  const currentImport = importPreview?.base === JSON.stringify(worksheet) ? importPreview : null;
   const text = (form: FormData, name: string) => {
     const value = form.get(name);
     return typeof value === 'string' ? value : '';
@@ -554,6 +594,63 @@ function WorksheetEditor({ ctx, worksheet, canConvert }: {
     <Notice>This worksheet is private, not a classification or start list. Enter actual results explicitly;
       source documents and links are optional. Save unfinished work through Review &amp; publish.</Notice>
     {guard.stale && <StaleFormNotice label="worksheet" reload={() => { guard.reload(); setDirty(false); }} />}
+    {worksheet.mode === 'rs' && <details>
+      <summary>Import a spreadsheet into this worksheet</summary>
+      <p>Paste a complete CSV or tab-separated classification. Stage columns must match the worksheet exactly.
+        This replaces its {worksheet.entries.length} saved rows only after review; it does not publish a result.
+        Keep the original file privately and record its title and link in the worksheet.</p>
+      <Field label="Classification spreadsheet">{id => <textarea id={id} rows={6} value={importText}
+        onChange={event => { importRead.current++; setImportText(event.target.value); setImportPreview(null); setImportConfirmed(false); }} />}</Field>
+      <Field label="Choose CSV or TSV file">{id => <input id={id} type="file" accept=".csv,.tsv,.txt,text/csv,text/plain"
+        onChange={event => {
+          const file = event.target.files?.[0];
+          const sequence = ++importRead.current;
+          setImportPreview(null); setImportConfirmed(false);
+          if (!file) return;
+          if (file.size > 4 * 1024 * 1024) { ctx.notify('The spreadsheet is too large to import.', 'error'); return; }
+          void file.text().then(text => { if (sequence === importRead.current) setImportText(text); })
+            .catch(error => { if (sequence === importRead.current)
+              ctx.notify(error instanceof Error ? error.message : 'Could not read the spreadsheet.', 'error'); });
+        }} />}</Field>
+      <Button type="button" disabled={ctx.busy || guard.stale || dirty || !importText.trim()} onClick={() => {
+        try {
+          const preview = prepareWorksheetImport(worksheet, importText);
+          setImportPreview({ ...preview, base: JSON.stringify(worksheet) });
+          setImportConfirmed(false);
+        } catch (error) {
+          setImportPreview(null);
+          ctx.notify(error instanceof Error ? error.message : 'Could not read the spreadsheet.', 'error');
+        }
+      }}>Read spreadsheet</Button>
+      {dirty && <Notice kind="warning">Save or discard unfinished worksheet edits before importing.</Notice>}
+      {importPreview && !currentImport && <Notice kind="warning">The worksheet changed; read the spreadsheet again.</Notice>}
+      {currentImport && <>
+        {currentImport.warnings.map(warning => <Notice key={warning} kind="warning">{warning}</Notice>)}
+        <p>Compare every imported value with the complete original classification. A numeric position indicates
+          classified where no status is supplied; unsupported statuses are refused. No points or finality are inferred.</p>
+        <div className="table-scroll"><table><thead><tr><th>Car</th><th>Crew</th><th>Class / vehicle</th><th>Status</th>
+          <th>Position / class</th>{worksheet.stages.map(stage => <th key={stage.id}>{stage.label} / position</th>)}
+          <th>Penalty</th><th>Total</th></tr></thead><tbody>
+          {currentImport.worksheet.entries.map((entry, index) => <tr key={`${entry.car}:${index}`}>
+            <td>{show(entry.car)}</td><td>{show(entry.driver)} / {show(entry.codriver)}</td>
+            <td>{show(entry.class)} / {show(entry.vehicle)}</td><td>{entry.status}</td>
+            <td>{show(entry.pos)} / {show(entry.classPos)}</td>
+            {entry.times.map((time, stage) => <td key={worksheet.stages[stage].id}>
+              {show(time)} / {show(entry.stagePos[stage])}</td>)}
+            <td>{show(entry.penalty)}</td><td>{show(entry.total)}</td>
+          </tr>)}
+        </tbody></table></div>
+        <label className="check"><input type="checkbox" checked={importConfirmed}
+          onChange={event => setImportConfirmed(event.target.checked)} />
+          I compared every row and understand the existing worksheet rows will be replaced.</label>
+        <Button type="button" disabled={!importConfirmed || ctx.busy || guard.stale || dirty} onClick={() =>
+          void ctx.propose({ type: 'worksheet.update', programmeId: worksheet.programmeId, worksheet: currentImport.worksheet },
+            snapshot => {
+              const saved = snapshot.state.source.preparationWorksheets?.find(item => item.programmeId === worksheet.programmeId);
+              if (saved) { guard.accept(saved); setDirty(false); setImportPreview(null); setImportConfirmed(false); }
+            })}>Review imported worksheet</Button>
+      </>}
+    </details>}
     <div onChange={() => setDirty(true)}><FormRecovery key={`${JSON.stringify(worksheet)}:${guard.formKey}`} ctx={ctx} formKey={`worksheet:${worksheet.programmeId}`}
       base={guard.base} label="worksheet inputs" locked={guard.stale} className="stack" onSubmit={submit}
       onRestore={() => setDirty(true)}>
@@ -615,12 +712,9 @@ function PreparedTiming({ ctx, programme }: { ctx: AppContext; programme: Progra
     <h1>Draft crews & stages · {programme.name}</h1>
     <Notice>This is private preparation, not a classification, start list or evidence that anyone started.
       Enter actual results in the worksheet below and review them before creating a working classification.</Notice>
-    {ctx.handoffPreparation && (!ctx.season?.privatePreparation || ctx.season.workingSeasonExists) && <Button disabled={ctx.busy} onClick={() => ctx.handoffPreparation?.(programme.id)}>
-      Compare with results in existing admin</Button>}
     {ctx.season?.privatePreparation && !ctx.season.workingSeasonExists && <Notice>Create the empty working season in Season &amp; rallies first.
       Scoring can be configured later. This private plan does not create a public season or a result.
-      {ctx.handoffSeason && <Button type="button" disabled={ctx.busy} onClick={() => ctx.handoffSeason?.(ctx.season!.id)}>
-        Set up this season in existing admin</Button>}</Notice>}
+      {' '}<Button type="button" disabled={ctx.busy} onClick={() => ctx.openProgramme(programme.id, 'setup')}>Open season setup</Button></Notice>}
     {sheet ? <WorksheetEditor ctx={ctx} worksheet={sheet}
       canConvert={Boolean(target?.targets.some(item => item.id === sheet.targetId))} /> : target && <Card title="Create a private results worksheet">
       <p>Choose an existing working round or event. Crews and stages are copied; no times, starts or statuses are inferred.</p>
@@ -956,7 +1050,7 @@ function TimingSheet({ ctx, programme }: { ctx: AppContext; programme: Programme
     <Notice>Type M:SS or H:MM:SS, optionally with up to six decimals. Blank means not entered, not zero or DNF.
       Results below recalculate automatically as a local preview.</Notice>
     {!ctx.integrated && <StartList key={programme.id} ctx={ctx} programme={programme} entries={ctx.entries} />}
-    {ctx.integrated && <Notice>Entry and start-list changes remain in the existing admin.
+    {ctx.integrated && <Notice>Manage official entry evidence from Season &amp; rallies; it does not change this classification.
       Select an entrant to review its status, a private class draft or individual time adjustments.</Notice>}
     <Card title="Timing sheet" actions={<span className="muted">{ctx.integrated ?
       typeof programme.sourceEvidence?.workingFinality === 'string' ? programme.sourceEvidence.workingFinality : 'unavailable' :
@@ -1082,6 +1176,7 @@ function TimingSheet({ ctx, programme }: { ctx: AppContext; programme: Programme
       actions={<Button type="button" onClick={() => setSelectedId('')}>Close</Button>}>
       {ctx.integrated ? <><StatusEditor key={`status:${selected.id}`} ctx={ctx} entry={selected}
         blocked={changes.length > 0} onSaved={() => setSelectedId('')} />
+        {!changes.length && <SavedEntryDetails key={`details:${selected.id}`} ctx={ctx} entry={selected} onSaved={() => setSelectedId('')} />}
         <ClassAssignmentEditor key={`class:${selected.id}`} ctx={ctx} entry={selected} onSaved={() => setSelectedId('')} />
         <AdjustmentEditor key={selected.id} ctx={ctx} entry={selected} onSaved={() => setSelectedId('')} /></> :
         <EntryEditor key={selected.id} ctx={ctx} entry={selected} onSaved={() => setSelectedId('')} />}

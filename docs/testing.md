@@ -7,6 +7,65 @@ With Node 22 and dependencies installed from `v2-app/package-lock.json`, run
 the admin frame and public assets under `assets/`; do not commit `node_modules`,
 private fixtures or provider snapshots.
 
+For the in-place admin journey, rebuild with `npm run build:admin` and run
+`node tools/tests/admin-access-e2e.js` with `NRR_V2_SMOKE_ONLY=1`,
+`PLAYWRIGHT_MODULE` and `PLAYWRIGHT_EXECUTABLE_PATH`. Repeat with
+`NRR_V2_MOBILE=1` for the narrow layout. The test intercepts Firestore with
+fictional records; never point the fixture at a live database. Run without the
+smoke-only flag for the existing auth and legacy workflow checks.
+The smoke test also reloads the published synthetic rally, verifies that its
+entry evidence persisted, and stages a CSV against an explicitly selected NR
+round without publishing it. Its Firestore stub checks write preconditions
+and atomic outcomes; it does not enforce provider rules.
+Set `NRR_V2_RS_ONLY=1` instead to rehearse a fictional independent 2027 RS
+classification: reviewed stage correction, RS-only penalty and separate
+finality publication, with the NR result unchanged. Repeat with
+`NRR_V2_MOBILE=1` for the narrow layout. The working-bridge tests separately
+exercise validated historical NR-to-RS linking, source preservation and
+blocking a stage cancellation while an adjustment still applies.
+Add `NRR_V2_RS_SNAPSHOT=1` to the RS browser run to exercise editing a
+manual RS result: create and publish an independent NR-copy snapshot, correct
+its RS time and stage History undo with the copied provenance restored.
+Use `NRR_V2_RS_LINKED=1` instead of the snapshot flag, together with
+`NRR_V2_RS_ONLY=1`, to exercise an ongoing manual link, read-only RS timing,
+an NR correction, and publication and undo of both results. A separate
+one-time snapshot must remain unchanged.
+Use `NRR_V2_RS_CANCEL=1` with `NRR_V2_RS_ONLY=1` to exercise a manual RS
+stage cancellation with two crews' event adjustments, publication and History
+undo. Repeat with `NRR_V2_MOBILE=1`. The linked browser mode also cancels an NR
+stage and unlinks the surviving RS timing.
+Use `NRR_V2_RS_CORRECT=1` with `NRR_V2_RS_ONLY=1` to exercise fictional RS
+calendar settings, a stage-label and crew correction, publication, browser
+reload and exact History undo. Repeat with `NRR_V2_MOBILE=1`. The fixture
+intercepts provider requests and does not verify Firestore rules.
+Combine `NRR_V2_RS_ONLY=1`, `NRR_V2_RS_LINKED=1` and `NRR_V2_RS_CORRECT=1`
+to correct both linked classifications without detaching: NR car, both crew
+roles, vehicle and stage label, plus RS's own car, vehicle and stage label.
+Check the retained timing rows, RS penalty and explicit class draft through
+reviewed publication, the public classification, reopen and exact undo.
+The independent RS snapshot must remain unchanged. Repeat at 390 px with
+`NRR_V2_MOBILE=1`. The focused working-bridge suite covers safe source-backed crew corrections,
+holds on source-backed RS car and stage labels, stale decisions and original
+copy attribution; neither suite tests production
+Google sign-in or deployed Firestore rules.
+For a bounded packaged release walkthrough, set `NRR_V2_SMOKE_ONLY=1` and
+`NRR_V2_WALKTHROUGH=1` with the same Playwright and browser settings. This
+edits an existing fictional 2027 event, then creates a second fictional season,
+NR and RS classifications, an RS CSV worksheet import, two NR rounds, crews and explicitly configured
+points. It checks the resulting driver and co-driver standings after publication
+and reloading, then undoes the timing link without undoing the setup. Add
+`NRR_V2_INTERACTIVE=1` to leave the dedicated browser open on the rehearsal.
+Use that window, not a copied URL in a different browser. Only its synthetic
+database is writable; data is held in memory and closing the window ends the
+preview. The harness serves synthetic Firebase configuration, intercepts every
+Firestore request for the fixture project and blocks other external traffic.
+After idling, the rehearsal checks mismatched host/frame rejection, performs
+additional fictional UI publications past the tenth mock write, and reloads to
+verify persistence while the harness remains alive. The mock returns distinct
+valid UTC timestamps; it is not an emulator or proof of provider behavior.
+Run `NRR_V2_BOOTSTRAP_ONLY=1` instead to test restoring the first backup and
+publishing from an empty synthetic database with no revision document.
+
 Run the focused synthetic suite from the repository root:
 
 ```

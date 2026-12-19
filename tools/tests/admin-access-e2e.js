@@ -101,22 +101,95 @@ put('history/membership-import-1', { group: { stringValue: 'membership-import-1'
   before: { stringValue: null }, after: { stringValue: JSON.stringify(privateNumbers) } });
 put('config/admins', { emails: { arrayValue: { values: [{ stringValue: 'admin@example.com' }] } } });
 put('config/revision', { n: { integerValue: '1' } });
+if (process.env.NRR_V2_SMOKE_ONLY === '1') {
+  const { site, season } = AI.createEmptySeason(fixtures, 2027, 2026, false);
+  season.events.push({ id: 'existing-rally', name: 'Existing synthetic 2027 rally', short: 'Synthetic',
+    venue: '', dates: '', surface: '', links: { entryList: 'https://example.test/entries' } });
+  season.rounds.push({ id: 'R1', eventId: 'existing-rally', day: '', date: '', results: false });
+  put('docs/site', { json: field(site) });
+  put('docs/season_2027', { json: field(season) });
+}
+if (process.env.NRR_V2_RS_ONLY === '1') {
+  const { site, season } = AI.createEmptySeason(fixtures, 2027, 2026, false);
+  season.events.push({ id: 'existing-rally', name: 'Fictional 2027 NR rally', venue: '', dates: '', links: {} });
+  season.rounds.push({ id: 'R1', eventId: 'existing-rally', day: '', date: '', results: true });
+  season.rallyesport.events.push({ id: 'rs-2027', name: 'Fictional 2027 RS rally', dates: '' });
+  const result = JSON.parse(JSON.stringify(workingSeason.rallyesport.results[0]));
+  result.eventId = 'rs-2027';
+  result.entries = result.entries.filter(entry => entry.car === '1');
+  result.stages.forEach(stage => { delete stage.nrStage; });
+  Object.assign(result.entries[0], { times: ['1:00.00', '2:00.00'], stagePos: [1, 1],
+    total: '3:00.00', penalty: '0:00.00' });
+  if (process.env.NRR_V2_RS_CANCEL === '1') {
+    result.entries.push({ ...JSON.parse(JSON.stringify(result.entries[0])), car: '3',
+      driver: 'Casey Match', codriver: 'Drew Match', pos: 2, classPos: 2,
+      times: ['2:00.00', '3:00.00'], stagePos: [2, 2], total: '5:00.00' });
+  }
+  result.source = { manualEntry: true, file: 'fictional.pdf' };
+  result.status = 'Provisional classification';
+  delete result.nrRoundId;
+  const futureRound = JSON.parse(JSON.stringify(nrRound));
+  if (process.env.NRR_V2_RS_LINKED === '1') {
+    futureRound.status = 'Provisional classification';
+    futureRound.entries[0].times[1] = '2:00.0';
+    futureRound.entries[0].total = '3:10.0';
+    futureRound.entries.forEach(entry => { entry.stages = 2; });
+  }
+  if (process.env.NRR_V2_RS_SNAPSHOT === '1') {
+    futureRound.entries[0].times[1] = '2:00.00';
+    futureRound.entries[0].total = '3:10.0';
+    result.entries[0].times[1] = null;
+    result.entries[0].stagePos[1] = null;
+  }
+  season.rallyesport.results.push(result);
+  if (process.env.NRR_V2_RS_LINKED === '1') {
+    season.rallyesport.events.push({ id: 'rs-snapshot', name: 'Fictional independent RS snapshot', dates: '' });
+    const snapshot = JSON.parse(JSON.stringify(result));
+    Object.assign(snapshot, { id: 'rs-snapshot-result', eventId: 'rs-snapshot', nrRoundId: 'R1' });
+    snapshot.stages[0].nrStage = 'SS1';
+    season.rallyesport.results.push(snapshot);
+  }
+  put('docs/site', { json: field(site) });
+  put('docs/season_2027', { json: field(season) });
+  put('docs/round_2027_R1', { json: field(futureRound) });
+}
+const bootstrapBackup = process.env.NRR_V2_BOOTSTRAP_ONLY === '1' ? (() => {
+  const { site, season } = AI.createEmptySeason(fixtures, 2027, 2026, true);
+  site.seasons = site.seasons.filter(item => item.year === 2027);
+  return { format: 'nr-rally-backup', version: 1, docs: {
+    'data/site.json': site, 'data/people.json': { people: [] }, 'data/seasons/2027/season.json': season
+  } };
+})() : null;
+if (bootstrapBackup) for (const key of docs.keys()) if (key !== 'config/admins') docs.delete(key);
 
 async function main() {
   const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
+  const walkthrough = process.env.NRR_V2_SMOKE_ONLY === '1' && process.env.NRR_V2_WALKTHROUGH === '1';
+  const interactive = walkthrough && process.env.NRR_V2_INTERACTIVE === '1';
   const server = http.createServer((req, res) => {
-    const file = path.resolve(repo, '.' + new URL(req.url, 'http://localhost').pathname);
+    const requestPath = new URL(req.url, 'http://localhost').pathname;
+    if (requestPath === '/assets/firebase-config.js') {
+      res.writeHead(200, { 'Content-Type': 'text/javascript' });
+      res.end('window.NR_FIREBASE={projectId:"nr-synthetic",apiKey:"fake",authDomain:"nr-synthetic.firebaseapp.com"};');
+      return;
+    }
+    const file = path.resolve(repo, '.' + (requestPath === '/admin/' ? '/admin/index.html' : requestPath));
     if (!file.startsWith(repo + path.sep) || !fs.existsSync(file) || !fs.statSync(file).isFile()) { res.writeHead(404); res.end(); return; }
     const type = { '.js': 'text/javascript', '.css': 'text/css', '.html': 'text/html', '.svg': 'image/svg+xml' }[path.extname(file)];
-    res.writeHead(200, { 'Content-Type': type || 'application/octet-stream' }); fs.createReadStream(file).pipe(res);
+    const headers = { 'Content-Type': type || 'application/octet-stream' };
+    if (requestPath.startsWith('/assets/vendor/')) headers['Access-Control-Allow-Origin'] = '*';
+    res.writeHead(200, headers); fs.createReadStream(file).pipe(res);
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const base = 'http://127.0.0.1:' + server.address().port;
-  const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_EXECUTABLE_PATH });
+  const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_EXECUTABLE_PATH, headless: !interactive });
   let release, waiting, block = false, denyAdmins = false, removeAdmin = false, rejectRsWarning = false;
   try {
-    const ctx = await browser.newContext();
+    let failWorkingRead = false, loseCommitResponse = false;
+    const ctx = await browser.newContext({ serviceWorkers: 'block',
+      ...(process.env.NRR_V2_MOBILE === '1' ? { viewport: { width: 390, height: 844 } } : {}) });
     await ctx.addInitScript(() => {
+      if (window.parent !== window) return;
       let current = sessionStorage.getItem('synthetic-user') || '', listener = () => {};
       function user() { return current ? { email: current, name: 'Synthetic User', photo: '' } : null; }
       window.testAuth = {
@@ -135,9 +208,8 @@ async function main() {
     });
     await ctx.route('**/*', async route => {
       const req = route.request(), url = req.url();
-      if (url === base + '/assets/firebase-config.js') return route.fulfill({ contentType: 'text/javascript', body: 'window.NR_FIREBASE={projectId:"nr-synthetic",apiKey:"fake",authDomain:"nr-synthetic.firebaseapp.com"};' });
       if (url.startsWith(base + '/')) return route.continue();
-      if (!url.startsWith('https://firestore.googleapis.com/')) { external.push(url); return route.abort(); }
+      if (!url.startsWith('https://firestore.googleapis.com/v1/projects/nr-synthetic/')) { external.push(url); return route.abort(); }
       const headers = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': '*', 'Access-Control-Allow-Methods': 'GET,POST,OPTIONS' };
       if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers });
       const rel = new URL(url).pathname.split('/documents')[1], key = rel.slice(1);
@@ -145,9 +217,28 @@ async function main() {
       let status = 200, body;
       if (req.method() !== 'GET') {
         writes.push({ rel, body: req.postData() }); body = { writeResults: [] };
+        if ((process.env.NRR_V2_SMOKE_ONLY === '1' || process.env.NRR_V2_RS_ONLY === '1' || bootstrapBackup) && rel === ':commit') {
+          assert.ok(authorized);
+          const batch = req.postDataJSON().writes;
+          const currentDocument = write => docs.get((write.update?.name || write.delete).slice(prefix.length));
+          if (batch.some(write => write.currentDocument &&
+            (write.currentDocument.updateTime && write.currentDocument.updateTime !== currentDocument(write)?.updateTime ||
+             write.currentDocument.exists !== undefined && write.currentDocument.exists !== Boolean(currentDocument(write))))) {
+            return route.fulfill({ status: 409, headers, contentType: 'application/json',
+              body: JSON.stringify({ error: { status: 'FAILED_PRECONDITION' } }) });
+          }
+          const updateTime = new Date(Date.UTC(2027, 0, 1, 0, 0, 0, writes.length)).toISOString();
+          body = { writeResults: batch.map(write => {
+            if (write.update) docs.set(write.update.name.slice(prefix.length), { ...write.update, updateTime });
+            else docs.delete(write.delete.slice(prefix.length));
+            return { updateTime };
+          }) };
+          if (loseCommitResponse) return route.abort('failed');
+        }
       } else if ((!key.startsWith('public/') && !authorized) || (key === 'config/admins' && denyAdmins)) {
         status = 403; body = { error: { status: 'PERMISSION_DENIED' } };
       } else {
+        if (failWorkingRead && key === 'docs') return route.abort('failed');
         if (block && key === 'public/site') {
           block = false; waiting(); await new Promise(resolve => { release = resolve; });
         }
@@ -177,10 +268,470 @@ async function main() {
       assert.equal(await page.locator('#demoBtn, .adm-main, .demo-bar, .adm-nav').count(), 0);
       assert.ok(await page.locator('.site-disclosure').isVisible());
     };
+    if (bootstrapBackup) {
+      await page.goto(base + '/admin/');
+      await page.locator('#signInBtn').click();
+      const workspace = page.frameLocator('#adminV2Frame');
+      await workspace.getByText('First-time setup:', { exact: false }).waitFor();
+      await workspace.getByText('Restore a protected working backup', { exact: true }).click();
+      await workspace.getByLabel('Working backup file', { exact: true }).setInputFiles({
+        name: 'synthetic-bootstrap.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(bootstrapBackup))
+      });
+      await workspace.getByRole('button', { name: 'Review backup restore' }).click();
+      const stagedBackup = workspace.getByText('Backup staged. Inspect the changes before publishing.');
+      await stagedBackup.or(workspace.getByRole('alert')).first().waitFor();
+      assert.equal(await stagedBackup.count(), 1, await workspace.getByRole('alert').allTextContents());
+      assert.deepEqual(writes, []);
+      assert.deepEqual(await workspace.getByRole('alert').allTextContents(), []);
+      await workspace.getByRole('button', { name: 'Publish to the website' }).click();
+      const openWorkspace = workspace.getByRole('button', { name: 'Open admin workspace' });
+      await openWorkspace.or(workspace.getByRole('alert')).first().waitFor();
+      assert.equal(await openWorkspace.count(), 1, await workspace.getByRole('alert').allTextContents());
+      await openWorkspace.click();
+      const setup = workspace.getByRole('button', { name: 'Season & rallies' });
+      await setup.or(workspace.getByRole('alert')).first().waitFor();
+      assert.equal(await setup.count(), 1, await workspace.getByRole('alert').allTextContents());
+      const batch = JSON.parse(writes[0].body).writes;
+      assert.equal(writes.length, 1);
+      assert.ok(batch.some(write => write.update.name.endsWith('/config/revision') && write.currentDocument.exists === false));
+      assert.ok(batch.some(write => write.update.name.endsWith('/public/site')));
+      assert.deepEqual(errors, []);
+      console.log('V2 initialized a fictional empty database in one reviewed publication.');
+      return;
+    }
+    if (process.env.NRR_V2_RS_ONLY === '1') {
+      await page.goto(base + '/admin/index.html');
+      await signin(); await page.click('#signInBtn');
+      const workspace = page.frameLocator('#adminV2Frame');
+      if (await page.getByRole('button', { name: 'Open v2' }).isVisible()) await page.getByRole('button', { name: 'Open v2' }).click();
+      await workspace.getByRole('heading', { name: 'A calmer rally day starts here.' }).waitFor().catch(async error => {
+        throw new Error(`${error.message}\nFRAME: ${await workspace.locator('body').innerText().catch(() => 'no frame')}\n${errors.join('; ')}`);
+      });
+      if (process.env.NRR_V2_RS_CORRECT === '1' && process.env.NRR_V2_RS_LINKED !== '1') {
+        const working = () => JSON.parse(docs.get('docs/season_2027').fields.json.stringValue);
+        const before = working();
+        await workspace.getByLabel('Season', { exact: true }).selectOption('season:rs:2027');
+        await workspace.getByRole('button', { name: 'Season & rallies', exact: true }).click();
+        await workspace.getByText('RS round and championship details', { exact: true }).click();
+        await workspace.getByLabel('RS round number').fill('2');
+        await workspace.getByLabel('Associated NR event').selectOption({ label: 'Fictional 2027 NR rally' });
+        await workspace.getByLabel('Championship status').selectOption('false');
+        await workspace.getByLabel('Championship evidence').fill('Fictional event bulletin');
+        await workspace.getByRole('button', { name: 'Review RS round details' }).click();
+        await workspace.getByRole('button', { name: 'Stage reviewed changes' }).click();
+        await workspace.getByText('Correct a saved stage label', { exact: true }).click();
+        await workspace.getByLabel('Stage to rename').selectOption({ label: 'SS1' });
+        await workspace.getByLabel('Corrected stage label').fill('Stage A');
+        await workspace.getByLabel('Reason for stage label correction').fill('Review fictional stage label');
+        await workspace.getByRole('button', { name: 'Review stage label' }).click();
+        await workspace.getByRole('button', { name: 'Stage reviewed changes' }).click();
+        await workspace.getByRole('button', { name: 'Entries & timing', exact: true }).click();
+        await workspace.getByRole('button', { name: '1 Alex Test', exact: true }).click();
+        await workspace.getByText('Correct car, crew or vehicle', { exact: true }).click();
+        await workspace.getByLabel('Corrected car number').fill('42');
+        await workspace.getByLabel('Corrected driver').selectOption({ label: 'Casey Match' });
+        await workspace.getByLabel('Corrected co-driver').selectOption({ label: 'Drew Match' });
+        await workspace.getByLabel('Corrected vehicle').fill('Fictional corrected vehicle');
+        await workspace.getByLabel('Reason for entry correction').fill('Review fictional entry correction');
+        await workspace.getByRole('button', { name: 'Review entry correction' }).click();
+        await workspace.getByRole('button', { name: 'Stage reviewed changes' }).click();
+        assert.deepEqual(writes, [], 'Staging must not publish.');
+        await workspace.getByRole('button', { name: 'Review & publish' }).click();
+        await workspace.getByRole('button', { name: 'Publish to the website' }).click();
+        await workspace.getByText(/^Published \d+ changes?\.$/).waitFor();
+        const after = working(), event = after.rallyesport.events.find(item => item.id === 'rs-2027');
+        assert.equal(event.roundNumber, 2);
+        assert.equal(event.nrEventId, 'existing-rally');
+        assert.equal(event.countsForChampionship, false);
+        assert.equal(event.championshipEvidence, 'Fictional event bulletin');
+        assert.equal(after.rallyesport.results[0].stages[0].label, 'Stage A');
+        assert.equal(after.rallyesport.results[0].entries[0].car, '42');
+        assert.equal(after.rallyesport.results[0].entries[0].driver, 'Casey Match');
+        assert.deepEqual(after.rallyesport.results[0].entries[0].times, before.rallyesport.results[0].entries[0].times);
+        const published = () => JSON.parse(docs.get('public/season_2027').fields.json.stringValue);
+        assert.deepEqual(published().season, AI.projectPublic(after, workingPeople));
+        const updates = JSON.parse(writes[0].body).writes.map(write => write.update).filter(Boolean);
+        const history = updates.filter(update => update.name.includes('/history/'));
+        assert.equal(history.length, 1);
+        assert.deepEqual(JSON.parse(history[0].fields.before.stringValue), before);
+        assert.deepEqual(JSON.parse(history[0].fields.after.stringValue), after);
+        assert.ok(updates.some(update => update.name.endsWith('/config/revision')));
+        await page.reload();
+        await workspace.getByRole('heading', { name: 'A calmer rally day starts here.' }).waitFor();
+        await workspace.getByLabel('Season', { exact: true }).selectOption('season:rs:2027');
+        await workspace.getByRole('button', { name: 'Entries & timing', exact: true }).click();
+        await workspace.getByRole('button', { name: '42 Casey Match', exact: true }).waitFor();
+        await workspace.getByRole('button', { name: 'Review & publish' }).click();
+        await workspace.getByRole('button', { name: 'Load History' }).click();
+        await workspace.getByText('Review fictional entry correction', { exact: false }).click({ timeout: 5000 }).catch(async error => {
+          throw new Error(`${error.message}\n${await workspace.locator('body').innerText()}`);
+        });
+        await workspace.getByRole('button', { name: 'Review undo' }).click();
+        await workspace.getByText('Undo staged. Review the changes before saving.').waitFor();
+        await workspace.getByRole('button', { name: 'Review & publish' }).click();
+        await workspace.getByRole('button', { name: 'Publish to the website' }).click();
+        await workspace.getByText(/^Published \d+ changes?\.$/).waitFor();
+        assert.deepEqual(working(), before);
+        assert.deepEqual(published().season, AI.projectPublic(before, workingPeople));
+        assert.deepEqual(errors, []);
+        console.log('Fictional RS event, stage and crew corrections survived reopening and exact History undo.');
+        return;
+      }
+      if (process.env.NRR_V2_RS_LINKED === '1') {
+        await workspace.getByLabel('Season', { exact: true }).selectOption('season:nr:2027');
+        await workspace.getByRole('button', { name: 'Season & rallies', exact: true }).click();
+        const workingRsResults = () => JSON.parse(docs.get('docs/season_2027').fields.json.stringValue).rallyesport.results;
+        const independentSnapshot = workingRsResults()[1];
+        assert.equal(await workspace.getByLabel('RS round to link').locator('option').count(), 2);
+        await workspace.getByLabel('RS round to link').selectOption({ index: 1 });
+        await workspace.getByLabel('RS SS1 uses NR stage').selectOption({ label: 'SS1' });
+        await workspace.getByLabel('RS SS2 uses NR stage').selectOption({ label: 'SS2' });
+        await workspace.getByLabel('RS car 1 Alex Test uses NR crew').selectOption({ label: '1 · Alex Test / Blake Example' });
+        await workspace.getByLabel('I reviewed the NR master, RS target, mappings and timing differences.').check();
+        await workspace.getByLabel('Reason for linking').fill('Review ongoing manual timing link');
+        await workspace.getByRole('button', { name: 'Review link', exact: true }).click();
+        await workspace.getByRole('button', { name: 'Stage reviewed changes' }).click();
+        async function publishLinked() {
+          await workspace.getByRole('button', { name: 'Review & publish' }).click();
+          await workspace.getByRole('button', { name: 'Publish to the website' }).click({ timeout: 5000 }).catch(async error => {
+            throw new Error(`${error.message}\n${await workspace.getByRole('alert').allTextContents()}\n${await workspace.getByLabel('History description').inputValue()}`);
+          });
+          const notice = workspace.getByText(/^Published \d+ changes?\.$/);
+          await notice.or(workspace.getByRole('alert')).first().waitFor();
+          assert.equal(await notice.count(), 1, (await workspace.getByRole('alert').allTextContents()).join('\n'));
+        }
+        await publishLinked();
+        const workingRs = () => workingRsResults()[0];
+        const workingNr = () => JSON.parse(docs.get('docs/round_2027_R1').fields.json.stringValue);
+        assert.equal(workingRs().manualTimingLink.sourceEntries[0].times[0], '1:00.00');
+        assert.equal(workingRs().entries[0].times[0], '01:10.0');
+        assert.equal(workingRs().timingCalculation, undefined);
+        const projected = JSON.parse(docs.get('public/season_2027').fields.json.stringValue);
+        assert.equal(projected.season.rallyesport.results[0].manualTimingLink, undefined);
+        const beforeCorrection = { nr: workingNr(), rs: workingRs() };
+        await workspace.getByLabel('Season', { exact: true }).selectOption('season:rs:2027');
+        await workspace.getByRole('button', { name: 'Entries & timing', exact: true }).click();
+        await workspace.getByText('This RS round is view-only here for stage timing.', { exact: false }).waitFor();
+        assert.equal(await workspace.getByRole('textbox', { name: '1 Alex Test SS2 time' }).count(), 0);
+        await workspace.getByRole('button', { name: /Open NR master/ }).click();
+        await workspace.getByRole('button', { name: 'Entries & timing', exact: true }).click();
+        await workspace.getByRole('textbox', { name: '1 Alex Test SS2 time' }).fill('2:08.0');
+        await workspace.getByLabel('Reason for corrections').fill('Review NR time with linked RS');
+        await workspace.getByRole('button', { name: 'Review & save timing' }).click();
+        await workspace.getByRole('button', { name: 'Stage reviewed changes' }).click();
+        assert.equal(writes.length, 1, 'Staging a correction must not publish.');
+        await publishLinked();
+        assert.equal(workingNr().entries[0].times[1], '2:08.0');
+        assert.equal(workingRs().entries[0].times[1], '2:08.0');
+        assert.deepEqual(workingRsResults()[1], independentSnapshot);
+        const updates = JSON.parse(writes[1].body).writes.map(write => write.update).filter(Boolean);
+        const paths = updates.map(update => update.name);
+        assert.ok(paths.some(name => name.endsWith('/docs/round_2027_R1')));
+        assert.ok(paths.some(name => name.endsWith('/docs/season_2027')));
+        assert.ok(paths.some(name => name.endsWith('/public/season_2027')));
+        assert.ok(paths.some(name => name.endsWith('/config/revision')));
+        const history = updates.filter(update => update.name.includes('/history/'));
+        assert.equal(history.length, 2);
+        assert.ok(history[0].fields.group.stringValue);
+        assert.deepEqual(history[0].fields.group, history[1].fields.group);
+        if (process.env.NRR_V2_RS_CORRECT === '1') {
+          const workingPrep = () => JSON.parse(docs.get('docs/v2_preparation').fields.json.stringValue);
+          const stage = () => workspace.getByRole('button', { name: 'Stage reviewed changes' }).click();
+          const setup = () => workspace.getByRole('button', { name: 'Season & rallies', exact: true }).click();
+          const timing = () => workspace.getByRole('button', { name: 'Entries & timing', exact: true }).click();
+          const chooseAdjustment = () => workspace.getByLabel('RS entrant to adjust').selectOption({ label: '1 · Alex Test' });
+          await setup();
+          await workspace.getByText('RS status, class drafts and time adjustments', { exact: true }).click();
+          await chooseAdjustment();
+          await workspace.getByLabel('Scope', { exact: true }).selectOption('stage');
+          await workspace.getByLabel('Stage (for stage scope)').selectOption({ label: 'SS2' });
+          await workspace.getByLabel('Adjustment', { exact: true }).fill('0:05.01');
+          await workspace.getByLabel('Reason / source').fill('Review original stage penalty');
+          await workspace.getByRole('button', { name: 'Review adjustment' }).click();
+          await stage();
+          await chooseAdjustment();
+          await workspace.getByLabel('Assigned class', { exact: true }).fill('CLUB-A');
+          await workspace.getByRole('button', { name: 'Review class draft' }).click();
+          await stage();
+          await publishLinked();
+          const before = { nr: workingNr(), rs: workingRs(), prep: workingPrep() };
+
+          await timing();
+          await workspace.getByRole('button', { name: '1 Alex Test', exact: true }).click();
+          await workspace.getByText('Correct car, crew or vehicle', { exact: true }).click();
+          await workspace.getByLabel('Corrected car number').fill('42');
+          await workspace.getByLabel('Corrected driver').selectOption({ label: 'Test Entrant' });
+          await workspace.getByLabel('Corrected co-driver').selectOption({ label: 'Blake Duplicated' });
+          await workspace.getByLabel('Corrected vehicle').fill('Fictional corrected NR vehicle');
+          await workspace.getByLabel('Reason for entry correction').fill('Correct fictional linked NR crew');
+          await workspace.getByRole('button', { name: 'Review entry correction' }).click();
+          await stage();
+          await setup();
+          await workspace.getByText('Correct a saved stage label', { exact: true }).click();
+          await workspace.getByLabel('Stage to rename').selectOption({ label: 'SS2' });
+          await workspace.getByLabel('Corrected stage label').fill('NR Stage B');
+          await workspace.getByLabel('Reason for stage label correction').fill('Correct fictional linked NR stage');
+          await workspace.getByRole('button', { name: 'Review stage label' }).click();
+          await stage();
+
+          await workspace.getByLabel('Season', { exact: true }).selectOption('season:rs:2027');
+          await timing();
+          await workspace.getByRole('button', { name: '1 · Test Entrant', exact: true }).click();
+          await workspace.getByText('Correct car, crew or vehicle', { exact: true }).click();
+          await workspace.getByLabel('Corrected car number').fill('47');
+          await workspace.getByLabel('Corrected vehicle').fill('Fictional corrected RS vehicle');
+          await workspace.getByLabel('Reason for entry correction').fill('Correct fictional linked RS car');
+          await workspace.getByRole('button', { name: 'Review entry correction' }).click();
+          await stage();
+          await setup();
+          await workspace.getByText('Correct a saved stage label', { exact: true }).click();
+          await workspace.getByLabel('Stage to rename').selectOption({ label: 'SS2' });
+          await workspace.getByLabel('Corrected stage label').fill('RS Stage B');
+          await workspace.getByLabel('Reason for stage label correction').fill('Correct fictional linked RS stage');
+          await workspace.getByRole('button', { name: 'Review stage label' }).click();
+          await stage();
+          assert.equal(writes.length, 3, 'A linked correction is not published during staging.');
+          await publishLinked();
+          const after = { nr: workingNr(), rs: workingRs(), prep: workingPrep() };
+          assert.deepEqual(after.nr.timingSource, before.nr.timingSource);
+          assert.deepEqual(after.nr.entries[0].times, before.nr.entries[0].times);
+          assert.equal(after.nr.entries[0].car, '42');
+          assert.equal(after.nr.entries[0].codriver, 'Blake Duplicated');
+          assert.equal(after.nr.entries[0].vehicle, 'Fictional corrected NR vehicle');
+          assert.deepEqual(after.rs.manualTimingLink.sourceEntries, before.rs.manualTimingLink.sourceEntries);
+          assert.deepEqual(after.rs.manualTimingLink.sourceStages, before.rs.manualTimingLink.sourceStages);
+          assert.deepEqual(after.rs.manualTimingLink.entries[0], { nrCar: '42', rsCar: '47' });
+          assert.equal(after.rs.stages[1].label, 'RS Stage B');
+          assert.equal(after.rs.stages[1].nrStage, 'NR Stage B');
+          assert.equal(after.rs.entries[0].driver, 'Test Entrant');
+          assert.equal(after.rs.entries[0].vehicle, 'Fictional corrected RS vehicle');
+          assert.equal(after.rs.entries[0].penalty, before.rs.entries[0].penalty);
+          assert.equal(after.rs.entries[0].total, before.rs.entries[0].total);
+          const adjustment = prep => prep.adjustments.find(record => record.year === 2027);
+          assert.equal(adjustment(after.prep).car, '47');
+          assert.deepEqual(adjustment(after.prep).adjustments, adjustment(before.prep).adjustments);
+          const assignment = after.prep.classAssignments.find(record => record.year === 2027);
+          assert.equal(assignment.car, '47');
+          assert.equal(assignment.className, 'CLUB-A');
+          const publicYear = () => JSON.parse(docs.get('public/season_2027').fields.json.stringValue);
+          assert.deepEqual(publicYear().rounds.R1, AI.projectPublic(after.nr));
+          assert.equal(publicYear().season.rallyesport.results[0].manualTimingLink, undefined);
+          assert.equal(publicYear().season.rallyesport.results[0].timingKeys, undefined);
+          assert.equal(publicYear().season.rallyesport.results[0].entries[0].car, '47');
+          assert.deepEqual(workingRsResults()[1], independentSnapshot);
+          const publicPage = await ctx.newPage();
+          publicPage.on('pageerror', error => errors.push(error.message));
+          try {
+            await publicPage.goto(`${base}/index.html#/2027/rallyesport/${after.rs.id}/classification?competition=rs`);
+            await publicPage.getByRole('cell', { name: '47', exact: true }).waitFor();
+            await publicPage.getByText('Test Entrant', { exact: true }).first().waitFor();
+          } finally {
+            await publicPage.close();
+          }
+          const grouped = JSON.parse(writes[3].body).writes.map(write => write.update).filter(update => update?.name.includes('/history/'));
+          assert.equal(grouped.length, 3);
+          assert.equal(new Set(grouped.map(item => item.fields.group.stringValue)).size, 1);
+          await page.reload();
+          await workspace.getByRole('heading', { name: 'A calmer rally day starts here.' }).waitFor();
+          await workspace.getByLabel('Season', { exact: true }).selectOption('season:rs:2027');
+          await timing();
+          await workspace.getByRole('button', { name: '47 · Test Entrant', exact: true }).waitFor();
+          await workspace.getByRole('columnheader', { name: 'RS Stage B', exact: true }).waitFor();
+          await workspace.getByRole('button', { name: /Open NR master/ }).click();
+          await workspace.getByText('RS status, class drafts and time adjustments', { exact: true }).click();
+          await workspace.getByLabel('RS entrant to adjust').selectOption({ label: '47 · Test Entrant' });
+          assert.equal(await workspace.getByLabel('Assigned class', { exact: true }).inputValue(), 'CLUB-A');
+          await workspace.getByText(/RS Stage B · Review original stage penalty · included/).waitFor();
+          assert.equal(await workspace.getByText('The source crew or class changed since this draft was saved.', { exact: false }).count(), 0);
+          await workspace.getByRole('button', { name: 'Review & publish' }).click();
+          await workspace.getByRole('button', { name: 'Load History' }).click();
+          await workspace.getByText('Correct fictional linked RS stage', { exact: false }).click();
+          await workspace.getByRole('button', { name: 'Review undo' }).click();
+          await workspace.getByText('Undo staged. Review the changes before saving.').waitFor();
+          await publishLinked();
+          assert.deepEqual({ nr: workingNr(), rs: workingRs(), prep: workingPrep() }, before);
+          assert.deepEqual(publicYear().rounds.R1, AI.projectPublic(before.nr));
+          assert.deepEqual(workingRsResults()[1], independentSnapshot);
+          assert.deepEqual(errors, []);
+          console.log('Linked NR and RS crew/stage corrections retained source, penalty, class draft and independent snapshot through reviewed publication, reload and undo.');
+          return;
+        }
+        await workspace.getByRole('button', { name: 'Load History' }).click();
+        await workspace.getByText('Reviewed: Review NR time with linked RS', { exact: false }).click();
+        await workspace.getByRole('button', { name: 'Review undo' }).click();
+        await workspace.getByText('Undo staged. Review the changes before saving.').waitFor();
+        assert.equal(writes.length, 2, 'Reviewing undo must not publish.');
+        await publishLinked();
+        assert.deepEqual({ nr: workingNr(), rs: workingRs() }, beforeCorrection);
+        assert.deepEqual(workingRsResults()[1], independentSnapshot);
+        await workspace.getByRole('button', { name: 'Season & rallies', exact: true }).click();
+        await workspace.getByLabel('NR stage to cancel').selectOption({ label: 'SS2' });
+        await workspace.getByLabel('Cancellation reason').fill('Review fictional linked cancellation');
+        await workspace.getByRole('button', { name: 'Review stage cancellation' }).click();
+        await workspace.getByRole('button', { name: 'Stage reviewed changes' }).click();
+        await publishLinked();
+        assert.deepEqual(workingRs().stages.map(stage => stage.label), ['SS1']);
+        await workspace.getByRole('button', { name: 'Season & rallies', exact: true }).click();
+        await workspace.getByText('Unlink this RS round', { exact: true }).click();
+        await workspace.getByLabel('I reviewed and want to keep the current RS times.').check();
+        await workspace.getByLabel('Reason for unlinking').fill('Keep the remaining RS stage independent');
+        await workspace.getByRole('button', { name: 'Review unlink' }).click();
+        await workspace.getByRole('button', { name: 'Stage reviewed changes' }).click();
+        await publishLinked();
+        assert.equal(workingRs().manualTimingLink, undefined);
+        assert.deepEqual(workingRs().entries[0].times, ['01:10.0']);
+        assert.deepEqual(workingRsResults()[1], independentSnapshot);
+        console.log('Fictional linked RS timing synchronized, undid and safely unlinked after cancellation.');
+        return;
+      }
+      const snapshotMode = process.env.NRR_V2_RS_SNAPSHOT === '1';
+      const initialPublishes = snapshotMode ? 1 : 0;
+      if (snapshotMode) {
+        await workspace.getByLabel('Season', { exact: true }).selectOption('season:nr:2027');
+        await workspace.getByRole('button', { name: 'Season & rallies', exact: true }).click();
+        await workspace.getByLabel('Manual RS result').selectOption({ index: 1 });
+        await workspace.getByLabel('Snapshot source for RS SS2').selectOption({ label: 'SS2' });
+        await workspace.getByLabel('Copy matching NR values into blank RS times now.').check();
+        await workspace.getByLabel('I reviewed the mapping and want RS timing to stay independent.').check();
+        await workspace.getByLabel('Reason for snapshot change').fill('Review shared stage observation');
+        await workspace.getByRole('button', { name: 'Review independent snapshot' }).click();
+        await workspace.getByRole('heading', { name: /1 times copied/ }).waitFor();
+        await workspace.getByRole('button', { name: 'Stage reviewed changes' }).click();
+        assert.deepEqual(writes, [], 'Staging the snapshot must not publish.');
+        await workspace.getByRole('button', { name: 'Review & publish' }).click();
+        await workspace.getByRole('button', { name: 'Publish to the website' }).click();
+        await workspace.getByText(/^Published \d+ changes?\.$/).waitFor();
+        const copied = JSON.parse(docs.get('docs/season_2027').fields.json.stringValue).rallyesport.results[0];
+        assert.equal(copied.nrRoundId, 'R1');
+        assert.equal(copied.entries[0].times[1], '2:00.00');
+        assert.equal(copied.entries[0].timeEvidence[1].kind, 'reviewed-nr-copy');
+      }
+      await workspace.getByLabel('Season', { exact: true }).selectOption('season:rs:2027');
+      await workspace.getByRole('button', { name: 'Entries & timing', exact: true }).click();
+      const time = workspace.getByRole('textbox', { name: '1 Alex Test SS2 time' });
+      await time.fill('2:31.01');
+      await workspace.getByLabel('Reason for corrections').fill('Fictional stage correction');
+      await workspace.getByRole('button', { name: 'Review & save timing' }).click();
+      await workspace.getByRole('button', { name: 'Stage reviewed changes' }).click();
+      assert.equal(await time.inputValue(), '2:31.01', 'The reviewed RS time must be visible before the penalty.');
+      const stagedRs = () => page.evaluate(() => {
+        const host = window.NRV2AdminHost;
+        return host.read(host.contract).documents['data/seasons/2027/season.json'].rallyesport.results[0].entries[0];
+      });
+      assert.equal((await stagedRs()).total, '3:31.01');
+      await workspace.getByRole('button', { name: '1 Alex Test', exact: true }).click();
+      await workspace.getByRole('heading', { name: 'Time adjustments' }).waitFor();
+      await workspace.getByLabel('Adjustment', { exact: true }).fill('0:05.01');
+      await workspace.getByLabel('Reason / source').fill('Fictional RS-only decision');
+      await workspace.getByRole('button', { name: 'Review adjustment' }).click();
+      const stagedAdjustment = workspace.getByRole('button', { name: 'Stage reviewed changes' });
+      await stagedAdjustment.or(workspace.getByRole('alert')).first().waitFor();
+      assert.equal(await stagedAdjustment.count(), 1, await workspace.getByRole('alert').allTextContents());
+      await workspace.getByRole('button', { name: 'Stage reviewed changes' }).click();
+      assert.equal((await stagedRs()).total, '3:36.02');
+      if (process.env.NRR_V2_RS_CANCEL === '1') {
+        await workspace.getByRole('button', { name: '3 Casey Match', exact: true }).click();
+        await workspace.getByLabel('Adjustment', { exact: true }).fill('0:04');
+        await workspace.getByLabel('Reason / source').fill('Second fictional event decision');
+        await workspace.getByRole('button', { name: 'Review adjustment' }).click();
+        await workspace.getByRole('button', { name: 'Stage reviewed changes' }).click();
+      }
+      await time.fill('2:32.01');
+      await workspace.getByLabel('Reason for corrections').fill('Fictional later correction');
+      await workspace.getByRole('button', { name: 'Review & save timing' }).click();
+      await workspace.getByRole('button', { name: 'Stage reviewed changes' }).click();
+      assert.equal((await stagedRs()).total, '3:37.02');
+      assert.match(await workspace.getByRole('button', { name: '1 Alex Test', exact: true }).locator('..').innerText(),
+        /RS2/);
+      await workspace.getByRole('button', { name: 'Results & standings', exact: true }).click();
+      await workspace.getByRole('heading', { name: 'Results & standings' }).waitFor();
+      await workspace.getByRole('button', { name: 'Review & publish' }).click();
+      assert.equal(writes.length, initialPublishes);
+      await workspace.getByRole('button', { name: 'Publish to the website' }).click();
+      const publishedRs = workspace.getByText(/^Published \d+ changes?\.$/);
+      await publishedRs.or(workspace.getByRole('alert')).first().waitFor();
+      assert.equal(await publishedRs.count(), 1, await workspace.getByRole('alert').allTextContents());
+      const saved = JSON.parse(docs.get('docs/season_2027').fields.json.stringValue);
+      assert.equal(saved.rallyesport.results[0].entries[0].total, '3:37.02');
+      assert.equal(saved.rallyesport.results[0].entries[0].penalty, '0:05.01');
+      assert.equal(JSON.parse(docs.get('docs/round_2027_R1').fields.json.stringValue).entries[0].total,
+        snapshotMode ? '3:10.0' : nrRound.entries[0].total);
+      assert.ok(JSON.parse(writes[initialPublishes].body).writes.some(write => write.update.name.endsWith('/public/season_2027')));
+      if (process.env.NRR_V2_RS_CANCEL === '1') {
+        const beforeCancel = JSON.parse(JSON.stringify(saved.rallyesport.results[0]));
+        await workspace.getByRole('button', { name: 'Season & rallies', exact: true }).click();
+        await workspace.getByLabel('RS stage to cancel').selectOption({ label: 'SS2' });
+        await workspace.getByLabel('Cancellation reason').fill('Stage cancelled by fictional officials');
+        await workspace.getByRole('button', { name: 'Review stage cancellation' }).click();
+        await workspace.getByRole('button', { name: 'Stage reviewed changes' }).click();
+        await workspace.getByRole('button', { name: 'Review & publish' }).click();
+        await workspace.getByRole('button', { name: 'Publish to the website' }).click();
+        await workspace.getByText(/^Published \d+ changes?\.$/).waitFor();
+        const afterCancel = JSON.parse(docs.get('docs/season_2027').fields.json.stringValue).rallyesport.results[0];
+        assert.deepEqual(afterCancel.stages.map(stage => stage.label), ['SS1']);
+        assert.equal(afterCancel.entries[0].total, '1:05.01');
+        assert.equal(afterCancel.entries[0].penalty, '0:05.01');
+        assert.equal(afterCancel.entries[1].total, '2:04');
+        assert.equal(afterCancel.entries[1].penalty, '0:04');
+        assert.deepEqual(JSON.parse(docs.get('docs/round_2027_R1').fields.json.stringValue), nrRound);
+        await workspace.getByRole('button', { name: 'Load History' }).click();
+        await workspace.getByText('Reviewed: Stage cancelled by fictional officials', { exact: false }).click();
+        await workspace.getByRole('button', { name: 'Review undo' }).click();
+        await workspace.getByText('Undo staged. Review the changes before saving.').waitFor();
+        await workspace.getByRole('button', { name: 'Publish to the website' }).click();
+        await workspace.getByText(/^Published \d+ changes?\.$/).waitFor();
+        const restored = JSON.parse(docs.get('docs/season_2027').fields.json.stringValue).rallyesport.results[0];
+        assert.deepEqual(restored, beforeCancel);
+        console.log('Fictional independent RS stage cancellation and undo preserved the event adjustment and NR result.');
+        return;
+      }
+      if (snapshotMode) {
+        assert.equal(saved.rallyesport.results[0].entries[0].timeEvidence[1], null);
+        await workspace.getByRole('button', { name: 'Load History' }).click();
+        await workspace.getByText('Reviewed: Fictional stage correction; Fictional RS-only decision; Fictional later correction', { exact: false }).click();
+        await workspace.getByRole('button', { name: 'Review undo' }).click();
+        await workspace.getByText('Undo staged. Review the changes before saving.').waitFor();
+        const undo = await page.evaluate(() => {
+          const host = window.NRV2AdminHost;
+          return host.read(host.contract).documents;
+        });
+        const restored = undo['data/seasons/2027/season.json'].rallyesport.results[0].entries[0];
+        assert.equal(restored.times[1], '2:00.00');
+        assert.equal(restored.timeEvidence[1].kind, 'reviewed-nr-copy');
+        assert.equal(undo['data/seasons/2027/rounds/R1.json'].entries[0].total, '3:10.0');
+        assert.equal(writes.length, initialPublishes + 1, 'Reviewing undo must not publish.');
+        await workspace.getByRole('button', { name: 'Discard staged changes' }).click();
+        await workspace.getByRole('button', { name: 'Yes, discard changes' }).click();
+        await workspace.getByText('Staged changes discarded.').waitFor();
+      }
+      await workspace.getByRole('button', { name: 'Results & standings', exact: true }).click();
+      await workspace.getByText('Confirm current classification final', { exact: true }).click();
+      await workspace.getByLabel('I confirm this exact classification is final.').check();
+      await workspace.getByRole('button', { name: 'Review finality confirmation' }).click();
+      await workspace.getByRole('button', { name: 'Stage reviewed changes' }).click();
+      await workspace.getByRole('button', { name: 'Review & publish' }).click();
+      await workspace.getByRole('button', { name: 'Publish to the website' }).click();
+      await workspace.getByText(/^Published \d+ changes?\.$/).waitFor();
+      const finality = JSON.parse(docs.get('docs/season_2027').fields.json.stringValue)
+        .rallyesport.results[0].currentFinalityReview;
+      assert.equal(finality.confirmedFinal, true);
+      assert.equal(writes.length, initialPublishes + 2);
+      await workspace.getByRole('button', { name: 'Entries & timing', exact: true }).click();
+      await workspace.getByRole('button', { name: '1 Alex Test', exact: true }).click();
+      await workspace.getByRole('heading', { name: 'Time adjustments' }).waitFor();
+      assert.equal(await workspace.getByText('Saved adjustment details no longer match this classification.', { exact: false }).count(), 0);
+      await workspace.getByRole('button', { name: 'Review exclusion' }).waitFor();
+      await workspace.getByLabel('Season', { exact: true }).selectOption('season:nr:2027');
+      await workspace.getByRole('button', { name: 'Season & rallies', exact: true }).click();
+      await workspace.getByRole('heading', { name: 'Link an RS round to this NR master' }).waitFor();
+      assert.equal(await workspace.getByLabel('RS round to link').locator('option').count(), snapshotMode ? 1 : 2,
+        'An existing snapshot must not be converted to an ongoing link without explicitly removing its association.');
+      console.log('Fictional 2027 RS timing and penalty published through v2 without modifying NR.');
+      return;
+    }
     if (process.env.NRR_V2_SMOKE_ONLY === '1') {
-      await page.goto(base + '/admin/index.html#/');
-      await signin(); await page.click('#signInBtn'); await admin();
-      await page.locator('#openV2Btn').click();
+      await page.goto(base + '/admin/index.html');
+      await signin(); await page.click('#signInBtn');
       const workspace = page.frameLocator('#adminV2Frame');
       await workspace.getByRole('heading', { name: 'A calmer rally day starts here.' }).waitFor();
       assert.match(await workspace.getByLabel('Season').locator('option:checked').innerText(), /Northern Regions Rally/);
@@ -193,12 +744,461 @@ async function main() {
       await workspace.getByLabel('Assigned class').fill('CLUB-B');
       await workspace.getByRole('button', { name: 'Review class draft' }).click();
       await workspace.getByRole('button', { name: 'Stage reviewed changes' }).click();
-      await workspace.getByRole('button', { name: 'Return to existing admin' }).click();
-      await page.locator('#adminV2Frame').waitFor({ state: 'detached' });
       assert.deepEqual(writes, []);
+      await workspace.getByRole('button', { name: 'Review & publish' }).click();
+      await workspace.getByRole('heading', { name: 'Review & publish' }).waitFor();
+      await workspace.getByLabel('History description').fill('Synthetic class draft');
+      await workspace.getByRole('button', { name: 'Save private changes' }).click();
+      const savedNotice = workspace.getByText('Private changes saved to History. The public site is unchanged.');
+      await savedNotice.or(workspace.getByRole('alert')).first().waitFor();
+      assert.equal(await savedNotice.count(), 1, await workspace.getByRole('alert').allTextContents());
+      await workspace.getByText('There are no staged changes.', { exact: false }).waitFor();
+      assert.equal(writes.length, 1);
+      assert.equal(writes[0].rel, ':commit');
+      const batch = JSON.parse(writes[0].body).writes;
+      assert.ok(batch.some(write => write.update.name.endsWith('/docs/v2_preparation')));
+      assert.ok(batch.some(write => write.update.name.endsWith('/config/revision') && write.currentDocument.updateTime));
+      assert.ok(batch.some(write => write.update.name.includes('/history/') &&
+        write.update.fields.by.stringValue === 'admin@example.com' &&
+        write.update.fields.message.stringValue === 'Synthetic class draft'));
+      assert.ok(batch.every(write => !write.update.name.includes('/public/')));
+      await workspace.getByRole('button', { name: 'Load History' }).click();
+      const historyItem = workspace.getByText('Synthetic class draft', { exact: false });
+      await historyItem.or(workspace.getByRole('alert')).first().waitFor();
+      assert.equal(await historyItem.count(), 1, await workspace.getByRole('alert').allTextContents());
+      await historyItem.click();
+      await workspace.getByRole('button', { name: 'Review undo' }).click();
+      await workspace.getByText('Undo staged. Review the changes before saving.').waitFor();
+      assert.equal(writes.length, 1, 'Reviewing undo must not publish');
+      await workspace.getByRole('button', { name: 'Discard staged changes' }).click();
+      failWorkingRead = true;
+      await workspace.getByRole('button', { name: 'Yes, discard changes' }).click();
+      await workspace.getByText("Couldn't reach the database.", { exact: false }).waitFor();
+      assert.equal(writes.length, 1, 'A failed discard must not write or clear the review');
+      failWorkingRead = false;
+      if (await workspace.getByRole('button', { name: 'Discard staged changes' }).isVisible())
+        await workspace.getByRole('button', { name: 'Discard staged changes' }).click();
+      await workspace.getByRole('button', { name: 'Yes, discard changes' }).click();
+      await workspace.getByText('Staged changes discarded.').waitFor();
+      await workspace.getByText('There are no staged changes.', { exact: false }).waitFor();
+      const season = workspace.getByLabel('Season', { exact: true });
+      await season.selectOption('season:nr:2027');
+      await workspace.getByRole('button', { name: 'Season & rallies' }).click();
+      await workspace.getByText('Rally links', { exact: true }).click();
+      assert.equal(await workspace.getByLabel('Entry list link').inputValue(), 'https://example.test/entries');
+      await workspace.getByLabel('Noticeboard (Sportity) link').fill('https://example.test/noticeboard');
+      await workspace.getByRole('button', { name: 'Review rally details' }).click();
+      await workspace.getByRole('button', { name: 'Stage reviewed changes' }).click();
+      await workspace.getByRole('button', { name: 'Review & publish' }).click();
+      await workspace.getByRole('button', { name: 'Publish to the website' }).click();
+      await workspace.getByText('Published 1 change.').waitFor();
+      const saved = JSON.parse(docs.get('docs/season_2027').fields.json.stringValue);
+      assert.deepEqual(saved.events[0].links, { entryList: 'https://example.test/entries', noticeboard: 'https://example.test/noticeboard' });
+      assert.deepEqual(saved.rounds, [{ id: 'R1', eventId: 'existing-rally', day: '', date: '', results: false }]);
+      assert.ok(JSON.parse(writes[1].body).writes.some(write => write.update.name.endsWith('/public/season_2027')));
+      if (walkthrough) {
+        ctx.setDefaultTimeout(8000);
+        const click = name => workspace.getByRole('button', { name, exact: true }).click({ timeout: 5000 }).catch(async error => {
+          throw new Error(`${error.message}\n${await workspace.getByRole('alert').allTextContents()}`);
+        });
+        async function open(text) {
+          const summary = workspace.locator('summary').filter({ hasText: text });
+          if (!await summary.evaluate(element => element.parentElement.open)) await summary.click();
+        }
+        const input = label => workspace.getByLabel(label, { exact: true });
+        async function stage() {
+          await click('Stage reviewed changes');
+          await workspace.locator('.dialog-backdrop').waitFor({ state: 'hidden', timeout: 5000 }).catch(async error => {
+            throw new Error(`${error.message}\n${await workspace.getByRole('alert').allTextContents()}\n${await workspace.locator('.dialog-backdrop').innerText()}`);
+          });
+        }
+        const setup = () => click('Season & rallies');
+        const records = key => JSON.parse(docs.get(key).fields.json.stringValue);
+        async function publish(reason) {
+          await click('Review & publish');
+          const description = input('History description');
+          if (await description.isEditable()) await description.fill(reason);
+          const recordedReason = await description.inputValue();
+          await click('Publish to the website');
+          const notice = workspace.getByText(/^Published \d+ changes?\.$/);
+          await notice.or(workspace.getByRole('alert')).first().waitFor();
+          assert.equal(await notice.count(), 1, (await workspace.getByRole('alert').allTextContents()).join('; '));
+          return recordedReason;
+        }
+        await setup();
+        await open('Plan another season');
+        await input('Season name').fill('Fictional rehearsal season');
+        await input('Year').fill('2028');
+        await click('Review private season');
+        await stage();
+        await open('Create an empty working season for 2028');
+        await input('Copy placeholder settings from').selectOption('2027');
+        await workspace.getByLabel(/I understand these copied settings/).check();
+        await click('Review empty working season');
+        await stage();
+        await season.selectOption('season:nr:2028');
+        await click('People & vehicles');
+        await open('Add a competitor');
+        await input('Competitor name').fill('Fictional New Navigator');
+        await click('Review new competitor');
+        await stage();
+
+        async function createResult(competition, name, car) {
+          await season.selectOption(`season:${competition}:2028`);
+          await setup();
+          await open('Add a rally');
+          await input('Rally name').fill(name);
+          await click('Review new rally');
+          await stage();
+          await open(`Add a programme to ${name}`);
+          await input('Programme name').fill(`${name} Day 1`);
+          await workspace.locator('details[open]').filter({ hasText: `Add a programme to ${name}` })
+            .getByLabel('Number of stages', { exact: true }).fill('2');
+          await click('Review new programme');
+          await stage();
+          await input('Search driver').fill('Alex Test');
+          await input('Select driver').selectOption({ index: 1 });
+          await input('Search co-driver').fill('Fictional New Navigator');
+          await input('Select co-driver').selectOption({ index: 1 });
+          await input('Round car number').fill(car);
+          await input('Round entered class').fill('OPEN');
+          await click('Review adding this crew');
+          await stage();
+          await open('Create a working calendar target from this plan');
+          if (competition === 'rs') await input('Championship event?').selectOption('yes');
+          await click('Review calendar and worksheet');
+          await stage();
+          await workspace.getByRole('heading', { name: 'Private results worksheet' }).waitFor();
+          if (competition === 'rs') {
+            await open('Import a spreadsheet into this worksheet');
+            await input('Classification spreadsheet').fill(
+              'Pos,Car,Driver,Co-driver,Class,Class Pos,SS1,SS2,Pen,Total,Status\n' +
+              `1,${car},"Alex Test","Fictional New Navigator",OPEN,1,1:02.50,1:03.00,0:02.00,2:07.50,Classified`);
+            await click('Read spreadsheet');
+            await workspace.getByLabel(/I compared every row/).check();
+            await click('Review imported worksheet');
+            await stage();
+            assert.equal(await input('SS1 time 1').inputValue(), '1:02.50');
+            assert.equal(await input('Penalty 1').inputValue(), '0:02.00');
+          }
+          await input('Classification title').fill(`${name} results`);
+          await input('Classification status').fill('Provisional classification');
+          assert.equal(await input('Driver 1').inputValue(), 'Alex Test');
+          assert.equal(await input('Co-driver 1').inputValue(), 'Fictional New Navigator');
+          assert.equal(await input('Car 1').inputValue(), car);
+          assert.equal(await input('Class 1').inputValue(), 'OPEN');
+          for (const [label, value] of Object.entries({
+            'Overall position 1': '1', 'Class position 1': '1',
+            'SS1 time 1': '1:02.50', 'SS2 time 1': '1:03.00', 'Penalty 1': '0:02.00', 'Total 1': '2:07.50'
+          })) await input(label).fill(value);
+          await input('Status 1').selectOption('classified');
+          await click('Review worksheet changes');
+          await stage();
+          await workspace.getByLabel(/I reviewed the complete classification/).check();
+          await click('Review classification');
+          await stage();
+          await season.selectOption(`season:${competition}:2028`);
+          await setup();
+        }
+        await createResult('nr', 'Fictional NR rehearsal rally', '27');
+        await open('Add a round to this rally');
+        await input('Day label (optional)').fill('Day 2');
+        await click('Review new round');
+        await stage();
+        await createResult('rs', 'Fictional RS rehearsal rally', '47');
+        await publish('Fictional season, calendar and classifications');
+        for (const mode of ['nr', 'rs']) {
+          await season.selectOption(`season:${mode}:2028`);
+          await setup();
+          await open('Create a reviewed profile version');
+          await input('Class points').fill(mode === 'nr' ? '15, 10' : '0');
+          await input('Overall points').fill(mode === 'nr' ? '0' : '10, 8');
+          await click('Review new points profile');
+          await stage();
+          await click('Review points and class changes');
+          await stage();
+        }
+        await publish('Fictional new season and explicitly configured points');
+        const before = records('docs/season_2028');
+        assert.equal(before.rounds.length, 2);
+        assert.equal(before.rounds[1].eventId, before.rounds[0].eventId);
+        assert.deepEqual(before.simpleScoring.overallScale, ['0']);
+        assert.deepEqual(before.rallyesport.simpleScoring.classScale, ['0']);
+        const nrBefore = records('docs/round_2028_R1');
+        const rsBefore = before.rallyesport.results[0];
+        assert.deepEqual(nrBefore.entries[0].times, ['1:02.50', '1:03.00']);
+        assert.equal(nrBefore.entries[0].pen, '0:02.00');
+        assert.equal(rsBefore.entries[0].penalty, '0:02.00');
+        assert.equal(rsBefore.entries[0].codriver, 'Fictional New Navigator');
+        await season.selectOption('season:nr:2028');
+        await setup();
+        await input('RS round to link').selectOption({ index: 1 });
+        await input('RS SS1 uses NR stage').selectOption({ label: 'SS1' });
+        await input('RS SS2 uses NR stage').selectOption({ label: 'SS2' });
+        await workspace.getByLabel(/RS car 47 Alex Test uses NR crew/).selectOption({ index: 1 });
+        await workspace.getByLabel(/I reviewed the NR master, RS target/).check();
+        await input('Reason for linking').fill('Rehearse the fictional NR master link');
+        await click('Review link');
+        await stage();
+        const linkHistory = await publish('Fictional reviewed NR to RS link');
+        assert.ok(records('docs/season_2028').rallyesport.results[0].manualTimingLink);
+        await page.reload();
+        await season.selectOption('season:nr:2028');
+        await click('Results & standings');
+        const standings = workspace.locator('section').filter({ has: workspace.getByRole('heading', { name: /^Season standings ·/ }) });
+        await standings.getByRole('row', { name: /Alex Test/ }).getByRole('cell', { name: '15', exact: true }).waitFor();
+        await season.selectOption('season:rs:2028');
+        await standings.getByRole('row', { name: /Alex Test/ }).getByRole('cell', { name: '10', exact: true }).waitFor();
+        await input('Crew role').selectOption('codriver');
+        await standings.getByRole('row', { name: /Fictional New Navigator/ }).getByRole('cell', { name: '10', exact: true }).waitFor();
+        await click('Review & publish');
+        await click('Load History');
+        await workspace.getByText(linkHistory, { exact: false }).first().click();
+        await click('Review undo');
+        await workspace.getByText('Undo staged. Review the changes before saving.').waitFor();
+        await publish('Fictional undo of reviewed NR to RS link');
+        assert.deepEqual(records('docs/season_2028'), before);
+        assert.deepEqual(records('docs/round_2028_R1'), nrBefore);
+        assert.deepEqual(records('docs/season_2027'), saved);
+        assert.deepEqual(external, []);
+        assert.deepEqual(errors, []);
+        console.log('Packaged v2 rehearsal completed in the isolated fictional workspace.');
+        if (interactive || process.env.NRR_V2_POST_WAIT_CHECK === '1') {
+          const closed = interactive ? page.waitForEvent('close', { timeout: 0 }) : null;
+          console.log('Fictional preview is idle; checking additional interactions.');
+          await new Promise(resolve => setTimeout(resolve, 1000));
+          const writeCount = writes.length;
+          const mismatch = await page.evaluate(async () => {
+            const host = window.NRV2AdminHost;
+            const results = [];
+            for (const action of [
+              () => host.read('nrrally-v2-host-29'),
+              () => host.stage({}, 'nrrally-v2-host-29'),
+              () => host.publishReviewed(0, 'synthetic', 'nrrally-v2-host-29')
+            ]) {
+              try { await action(); results.push('accepted'); } catch (error) { results.push(error.message); }
+            }
+            return results;
+          });
+          assert.ok(mismatch.every(message => /versions do not match/.test(message)), mismatch.join('; '));
+          assert.equal(writes.length, writeCount, 'A stale frame contract must not write.');
+          const currentContract = await page.evaluate(() => window.NRV2AdminHost.contract);
+          await page.evaluate(() => {
+            window.NRV2AdminHost.contract = 'nrrally-v2-host-29';
+            const frame = document.getElementById('adminV2Frame');
+            frame.src = frame.src;
+          });
+          await workspace.getByText('The v2 workspace and admin versions do not match. Close old admin tabs and reload.').waitFor();
+          assert.equal(writes.length, writeCount, 'A mismatched host must not write.');
+          await page.evaluate(contract => {
+            window.NRV2AdminHost.contract = contract;
+            const frame = document.getElementById('adminV2Frame');
+            frame.src = frame.src;
+          }, currentContract);
+          await workspace.getByRole('heading', { name: 'A calmer rally day starts here.' }).waitFor();
+          await season.selectOption('season:nr:2027');
+          while (writes.length < 11) {
+            await setup();
+            await open('Rally links');
+            await input('Noticeboard (Sportity) link').fill(`https://example.test/preview-${writes.length + 1}`);
+            await click('Review rally details');
+            await stage();
+            await publish('Fictional preview interaction');
+            const revision = docs.get('config/revision').updateTime;
+            assert.equal(new Date(revision).toISOString(), revision, 'Mock timestamps must be valid ISO UTC.');
+          }
+          const lastNoticeboard = records('docs/season_2027').events[0].links.noticeboard;
+          await page.reload();
+          await season.selectOption('season:nr:2027');
+          await setup();
+          await open('Rally links');
+          assert.equal(await input('Noticeboard (Sportity) link').inputValue(), lastNoticeboard);
+          assert.deepEqual(external, []);
+          assert.deepEqual(errors, []);
+          console.log('Post-idle UI publication beyond write 10, refresh and stale-contract guards passed; no external traffic.');
+          if (!interactive) return;
+          await setup();
+          await page.evaluate(() => { document.title = 'NRRally v2 — fictional preview'; });
+          console.log('Fictional preview is open in Edge. Close that window to end the session.');
+          await closed;
+        }
+        return;
+      }
+      await workspace.getByRole('button', { name: 'Season & rallies' }).click();
+      const start = workspace.getByRole('heading', { name: 'Enter results for this rally' }).locator('../..');
+      await start.getByLabel('Number of stages').fill('2');
+      await start.getByRole('button', { name: 'Review starting worksheet' }).click();
+      await workspace.getByRole('button', { name: 'Stage reviewed changes' }).click();
+      await workspace.getByRole('heading', { name: 'Private results worksheet' }).waitFor();
+      await workspace.getByText('Target: NR · 2027 · R1. Stages: SS1, SS2').waitFor();
+      await workspace.getByLabel('Classification title').fill('Fictional 2027 classification');
+      await workspace.getByLabel('Classification status').fill('Provisional classification');
+      await workspace.getByRole('button', { name: 'Review adding a row' }).click();
+      await workspace.getByRole('button', { name: 'Stage reviewed changes' }).click();
+      await workspace.getByLabel('Car 1', { exact: true }).fill('27');
+      await workspace.getByLabel('Driver 1', { exact: true }).fill('Alex Test');
+      await workspace.getByLabel('Co-driver 1', { exact: true }).fill('Blake Example');
+      await workspace.getByLabel('Class 1', { exact: true }).fill('OPEN');
+      await workspace.getByLabel('Status 1', { exact: true }).selectOption('classified');
+      await workspace.getByLabel('Overall position 1', { exact: true }).fill('1');
+      await workspace.getByLabel('SS1 time 1', { exact: true }).fill('1:02.5');
+      await workspace.getByLabel('SS2 time 1', { exact: true }).fill('1:03');
+      await workspace.getByLabel('Penalty 1', { exact: true }).fill('0:02');
+      await workspace.getByLabel('Total 1', { exact: true }).fill('2:07.5');
+      await workspace.getByRole('button', { name: 'Review worksheet changes' }).click();
+      await workspace.getByRole('button', { name: 'Stage reviewed changes' }).click();
+      await workspace.getByLabel('I reviewed the complete classification', { exact: false }).check();
+      await workspace.getByRole('button', { name: 'Review classification', exact: true }).click();
+      await workspace.getByRole('button', { name: 'Stage reviewed changes' }).click();
+      assert.equal(writes.length, 2, 'The worksheet and classification must not write before publication');
+      await workspace.getByRole('button', { name: 'Review & publish' }).click();
+      await workspace.getByRole('button', { name: 'Publish to the website' }).click();
+      await workspace.getByText('Published 3 changes.').waitFor();
+      const liveRound = JSON.parse(docs.get('public/season_2027').fields.json.stringValue);
+      assert.equal(liveRound.season.nrPointsUnconfigured, true);
+      assert.deepEqual(liveRound.rounds.R1.entries[0].times, ['1:02.5', '1:03']);
+      assert.equal(liveRound.rounds.R1.entries[0].pen, '0:02');
+      assert.equal(liveRound.rounds.R1.entries[0].total, '2:07.5');
+      await workspace.getByRole('button', { name: 'Season & rallies' }).click();
+      await workspace.getByRole('button', { name: 'Resume worksheet: R1' }).click();
+      await workspace.getByLabel('Car 1', { exact: true }).waitFor();
+      assert.equal(await workspace.getByLabel('Car 1', { exact: true }).inputValue(), '27');
+      await workspace.getByRole('button', { name: 'People & vehicles' }).click();
+      await workspace.getByText('Add a competitor', { exact: true }).click();
+      await workspace.getByLabel('Competitor name', { exact: true }).fill('Fictional New Codriver');
+      await workspace.getByRole('button', { name: 'Review new competitor' }).click();
+      await workspace.getByRole('button', { name: 'Stage reviewed changes' }).click();
+      await workspace.getByRole('button', { name: 'Season & rallies' }).click();
+      await workspace.getByText('Record official entries', { exact: true }).click();
+      await workspace.getByLabel('Source title', { exact: true }).fill('Fictional 2027 entry list');
+      await workspace.getByLabel('Source date', { exact: true }).fill('2027-01-01');
+      await workspace.getByLabel('Public source URL', { exact: true }).fill('https://example.test/entries');
+      await workspace.getByLabel('Coverage and exclusions', { exact: true }).fill('Event-only NR list');
+      await workspace.getByRole('button', { name: 'Add crew', exact: true }).click();
+      await workspace.getByLabel('Car number', { exact: true }).fill('77');
+      await workspace.getByLabel('Driver as printed', { exact: true }).fill('Alex Test');
+      await workspace.getByLabel('Co-driver as printed', { exact: true }).fill('Fictional New Codriver');
+      await workspace.getByLabel('Entered class (not scoring)', { exact: true }).fill('OPEN');
+      await workspace.getByLabel('NR participation and day evidence', { exact: true }).fill('Appears in the NR section');
+      await workspace.getByLabel('Entry row locator', { exact: true }).fill('Row 1');
+      await workspace.getByRole('button', { name: 'Review entry evidence', exact: true }).click();
+      await workspace.getByRole('button', { name: 'Stage reviewed changes' }).click();
+      await workspace.getByRole('button', { name: 'Review & publish' }).click();
+      await workspace.getByRole('button', { name: 'Publish to the website' }).click();
+      await workspace.getByText('Published 2 changes.').waitFor();
+      const withEntries = JSON.parse(docs.get('public/season_2027').fields.json.stringValue);
+      assert.deepEqual(withEntries.rounds, liveRound.rounds, 'Entry evidence must not change classifications');
+      assert.equal(withEntries.season.entryLists[0].entries[0].codriver, 'Fictional New Codriver');
+      assert.deepEqual(withEntries.season.entryLists[0].entries[0].roundIds, []);
+      await workspace.getByRole('button', { name: 'Season & rallies' }).click();
+      await workspace.getByText('Add a round to this rally', { exact: true }).click();
+      await workspace.getByLabel('Day label (optional)', { exact: true }).fill('Day 2');
+      await workspace.getByLabel('Calendar round date (optional)', { exact: true }).fill('2027-01-02');
+      await workspace.getByRole('button', { name: 'Review new round', exact: true }).click();
+      await workspace.getByRole('button', { name: 'Stage reviewed changes' }).click();
+      await workspace.getByRole('button', { name: 'Review & publish' }).click();
+      await workspace.getByRole('button', { name: 'Publish to the website' }).click();
+      await workspace.getByText('Published 1 change.').waitFor();
+      const withRound = JSON.parse(docs.get('public/season_2027').fields.json.stringValue);
+      assert.deepEqual(withRound.rounds, withEntries.rounds);
+      assert.deepEqual(withRound.season.entryLists, withEntries.season.entryLists);
+      assert.deepEqual(withRound.season.rounds[1], { id: 'R2', eventId: 'existing-rally', day: 'Day 2', date: '2027-01-02', results: false });
+      await page.reload();
+      await season.selectOption('season:nr:2027');
+      await workspace.getByRole('button', { name: 'Season & rallies' }).click();
+      await workspace.getByText('Edit entry evidence (1 crews)', { exact: true }).click();
+      assert.equal(await workspace.getByLabel('Co-driver as printed', { exact: true }).inputValue(), 'Fictional New Codriver');
+      await workspace.getByRole('button', { name: 'Review & publish' }).click();
+      await workspace.getByText('Published classification PDF', { exact: true }).click();
+      await workspace.getByRole('button', { name: 'Load published classifications' }).click();
+      const pdfChoice = workspace.getByLabel('Published event or round', { exact: true });
+      await pdfChoice.or(workspace.getByRole('alert')).or(workspace.getByText('No published classifications for this season and competition.')).first().waitFor();
+      assert.equal(await pdfChoice.count(), 1, await workspace.locator('details[open], [role="alert"]').allTextContents());
+      assert.equal(await pdfChoice.inputValue(), 'R1');
+      const pdf = page.waitForEvent('download', { timeout: 10000 });
+      await workspace.getByRole('button', { name: 'Export Classification PDF' }).click();
+      const exported = await pdf.catch(async error => {
+        throw new Error(`${error.message}: ${(await workspace.getByRole('alert').allTextContents()).join('; ')}`);
+      });
+      assert.match(exported.suggestedFilename(), /\.pdf$/);
+      assert.equal(await exported.failure(), null);
+      const backupPaths = {
+        site: 'data/site.json', people: 'data/people.json', membership_numbers: 'data/membership-numbers.json',
+        v2_preparation: AI.preparationPath, season_2026: 'data/seasons/2026/season.json',
+        season_2027: 'data/seasons/2027/season.json', round_2026_R1: 'data/seasons/2026/rounds/R1.json',
+        round_2027_R1: 'data/seasons/2027/rounds/R1.json'
+      };
+      const backup = { format: 'nr-rally-backup', version: 1, docs: Object.fromEntries(
+        Object.entries(backupPaths).map(([key, target]) => [target, JSON.parse(docs.get(`docs/${key}`).fields.json.stringValue)])
+      ) };
+      backup.docs['data/seasons/2027/season.json'].events[0].venue = 'Fictional backup venue';
+      await workspace.getByText('Restore a protected working backup', { exact: true }).click();
+      await workspace.getByLabel('Working backup file', { exact: true }).setInputFiles({
+        name: 'synthetic-backup.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(backup))
+      });
+      const beforeRestore = writes.length;
+      await workspace.getByRole('button', { name: 'Review backup restore' }).click();
+      await workspace.getByText('Backup staged. Inspect the changes before publishing.').waitFor();
+      assert.equal(writes.length, beforeRestore);
+      await workspace.getByRole('button', { name: 'Discard staged changes', exact: true }).click();
+      await workspace.getByRole('button', { name: 'Yes, discard changes', exact: true }).click();
+      await workspace.getByText('Staged changes discarded.').waitFor();
+      await workspace.getByRole('button', { name: 'People & vehicles' }).click();
+      await workspace.getByRole('button', { name: 'Advanced identity review for Alex Test' }).click();
+      await page.getByRole('heading', { name: 'Merge a duplicate into Alex Test' }).waitFor();
+      await page.getByRole('button', { name: 'Return to v2 review' }).click();
+      await workspace.getByRole('heading', { name: 'People & vehicles' }).waitFor();
+      await workspace.getByRole('button', { name: 'Content & recovery' }).click();
+      await workspace.getByRole('button', { name: 'Open document import' }).click();
+      await page.getByRole('heading', { name: 'AI Import' }).waitFor();
+      await page.locator('#aiSources').fill('Fictional supplementary regulations');
+      await page.getByRole('button', { name: 'Generate prompt pack' }).click();
+      await page.locator('#aiPrompt').waitFor();
+      await page.getByRole('button', { name: 'Return to v2 review' }).click();
+      await workspace.getByRole('button', { name: 'Open document import' }).waitFor();
+      assert.equal(writes.length, beforeRestore);
+      await workspace.getByRole('button', { name: 'Season & rallies' }).click();
+      await workspace.getByText('Advanced season settings', { exact: true }).click();
+      await workspace.getByRole('button', { name: 'Import NR classification' }).click();
+      await page.getByRole('heading', { name: 'Classification import' }).waitFor();
+      assert.equal(await page.locator('#impText').count(), 0);
+      await page.locator('#v2ImportRound').selectOption('R2');
+      await page.getByRole('button', { name: 'Spreadsheet (any sheet, including scans)' }).click();
+      await page.locator('#impText').fill(E.spreadsheetTemplate(['SS1']) +
+        '1,27,Alex Test,Blake Example,OPEN,Fictional car,1,1:02.5,1,,1:02.5,Classified');
+      await page.locator('#impRead').click();
+      await page.locator('#impApply').click();
+      await page.getByRole('button', { name: 'Return to v2 review' }).click();
+      await workspace.getByText('New: 2027 R2 results').waitFor();
+      assert.equal(writes.length, beforeRestore);
+      await workspace.getByRole('button', { name: 'Discard staged changes', exact: true }).click();
+      await workspace.getByRole('button', { name: 'Yes, discard changes', exact: true }).click();
+      await workspace.getByText('Staged changes discarded.').waitFor();
+      await workspace.getByRole('button', { name: 'Season & rallies' }).click();
+      await workspace.getByText('Rally links', { exact: true }).click();
+      await workspace.getByLabel('Noticeboard (Sportity) link').fill('https://example.test/updated-noticeboard');
+      await workspace.getByRole('button', { name: 'Review rally details' }).click();
+      await workspace.getByRole('button', { name: 'Stage reviewed changes' }).click();
+      await workspace.getByRole('button', { name: 'Review & publish' }).click();
+      const lostMessage = await workspace.getByLabel('History description').inputValue();
+      loseCommitResponse = true;
+      const beforeLost = writes.length;
+      await workspace.getByRole('button', { name: 'Publish to the website' }).click();
+      await workspace.getByText('Saving is paused.', { exact: false }).waitFor();
+      assert.equal(writes.length, beforeLost + 1);
+      assert.equal(await workspace.getByRole('button', { name: 'Publish to the website' }).isDisabled(), true);
+      assert.equal(await workspace.getByRole('button', { name: 'Discard staged changes' }).isDisabled(), true);
+      await workspace.getByRole('button', { name: 'Load History' }).click();
+      await workspace.getByText(lostMessage, { exact: false }).first().waitFor();
+      assert.equal(JSON.parse(docs.get('docs/season_2027').fields.json.stringValue).events[0].links.noticeboard,
+        'https://example.test/updated-noticeboard');
+      assert.equal(writes.length, beforeLost + 1);
+      await season.selectOption('season:nr:2026');
+      await workspace.getByRole('button', { name: 'Entries & timing', exact: true }).click();
+      await workspace.getByRole('button', { name: '1 Alex Test', exact: true }).waitFor();
       assert.deepEqual(external, []);
       assert.deepEqual(errors, []);
-      console.log('V2 admin class assignment staged with synthetic data; no provider writes.');
+      console.log('V2 opened directly, saved a private draft, reviewed undo and published a fictional 2027 rally edit and classification in place.');
       return;
     }
     if (process.env.NRR_WORKSHEET_ONLY === '1') {
@@ -334,6 +1334,15 @@ async function main() {
     await page.getByRole('button', { name: 'Use a different Google account' }).click(); await absent();
     await page.evaluate(() => window.testAuth.select('admin@example.com'));
     await page.click('#signInBtn'); await admin();
+    const openClassic = async () => {
+      if (await page.evaluate(() => Boolean(location.hash))) return;
+      const workspace = page.frameLocator('#adminV2Frame');
+      await workspace.getByRole('button', { name: 'Content & recovery' }).click();
+      await workspace.getByText('Classic admin fallback', { exact: true }).click();
+      await workspace.getByRole('button', { name: 'Open classic fallback' }).click();
+      await page.locator('#adminV2Frame').waitFor({ state: 'detached' });
+    };
+    await openClassic();
     for (const width of [320, 390, 1440]) {
       await page.setViewportSize({ width, height: 900 });
       assert.deepEqual(await page.locator('.brand-mark').evaluate(async img => { await img.decode(); return [img.getAttribute('src'), img.naturalWidth, img.naturalHeight]; }),
@@ -747,26 +1756,26 @@ async function main() {
     await page.click('#signOutBtn'); await absent();
     await page.reload(); await absent();
     await page.evaluate(() => window.testAuth.select('admin@example.com'));
-    await page.click('#signInBtn'); await admin();
+    await page.click('#signInBtn'); await admin(); await openClassic();
     denyAdmins = true;
     await page.click('#demoBtn'); await page.getByText(/database refused/i).first().waitFor(); await absent();
     denyAdmins = false;
-    await page.click('#signInBtn'); await admin();
+    await page.click('#signInBtn'); await admin(); await openClassic();
     removeAdmin = true;
     await page.click('#demoBtn'); await page.getByText(/this account can.t open the admin/).waitFor(); await absent();
     removeAdmin = false;
-    await page.click('#signInBtn'); await admin();
+    await page.click('#signInBtn'); await admin(); await openClassic();
     const started = new Promise(resolve => { waiting = resolve; }); block = true;
     await page.click('#demoBtn'); await started;
     await page.evaluate(() => window.testAuth.change(''));
     await absent(); release();
     await page.waitForTimeout(200); await absent();
     await page.evaluate(() => window.testAuth.select('admin@example.com'));
-    await page.click('#signInBtn'); await admin();
+    await page.click('#signInBtn'); await admin(); await openClassic();
     await page.click('#demoBtn'); await page.locator('.demo-bar').waitFor();
     await page.evaluate(() => window.testAuth.change('stranger@example.com')); await absent();
     await page.getByRole('button', { name: 'Sign in with Google' }).click();
-    await admin();
+    await admin(); await openClassic();
     await page.evaluate(() => { window.testTokenFailure = true; });
     await page.click('#demoBtn'); await page.getByText(/Synthetic token failure/).first().waitFor(); await absent();
     assert.equal(writes.length, 0); assert.deepEqual(external, []); assert.deepEqual(errors, []);

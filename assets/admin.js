@@ -10,7 +10,7 @@
   var MI = window.NRMembershipIdentifiers;
   var ROOT = document.getElementById('admin');
   var ADMIN_ASSET_QUERY = document.currentScript ? new URL(document.currentScript.src, document.baseURI).search : '';
-  var V2_HOST_CONTRACT = 'nrrally-v2-host-27';
+  var V2_HOST_CONTRACT = 'nrrally-v2-host-31';
   var SITE = 'data/site.json', PEOPLE = 'data/people.json', MEMBERSHIP_NUMBERS = 'data/membership-numbers.json',
     PREPARATION = 'data/v2-preparation.json';
   function seasonPath(y) { return 'data/seasons/' + y + '/season.json'; }
@@ -121,8 +121,14 @@
     if (next.length > 200) throw new Error('These History reasons exceed 200 characters. Publish or discard the existing reviewed batch first.');
     A.timingReasons.push(reason.trim()); A.pubMsg = null;
   }
-  async function openV2() {
+  var openingV2;
+  function openV2() {
+    if (!openingV2) openingV2 = openV2Workspace().finally(function () { openingV2 = null; });
+    return openingV2;
+  }
+  async function openV2Workspace() {
     if (A.mode !== 'live') throw new Error('Open v2 from the signed-in live admin, not simulation.');
+    if (document.getElementById('adminV2Frame')) return;
     if (pendingTiming()) throw new Error('Review or discard the pending timing draft before opening v2. It has not been changed.');
     var resume = changes().length > 0;
     if (resume && (!A.v2Resume || A.v2Resume !== norm({ revision: A.v2Revision, documents: workingDocs(), bins: A.bins })))
@@ -133,11 +139,12 @@
     if (resume && A.v2Resume !== norm({ revision: A.v2Revision, documents: workingDocs(), bins: A.bins }))
       throw new Error('The staged admin edits changed while v2 was opening. Review them before continuing.');
     if (!resume) await liveLoad(version, user);
-    if (!before || !A.rev || before.updateTime !== A.rev.updateTime)
+    if ((!before || !A.rev || before.updateTime !== A.rev.updateTime) &&
+        !(A.empty && !before && !A.rev))
       throw new Error(resume ? 'The database changed since these v2 changes were reviewed. Preserve your edits and reload before reviewing them again.' :
         'The database changed while v2 was opening. Open it again to read a consistent working copy.');
     requireEntryContract();
-    if (!resume) A.v2Revision = A.rev.n;
+    if (!resume) A.v2Revision = A.rev ? A.rev.n : 0;
     A.v2Resume = null;
     var frame = document.createElement('iframe');
     frame.id = 'adminV2Frame'; frame.title = 'NRRally v2 administration';
@@ -146,7 +153,16 @@
       checkSession(version, user);
       if (A.mode !== 'live' || document.getElementById('adminV2Frame') !== frame)
         throw new Error('This v2 workspace is no longer attached to the signed-in admin.');
-      return { revision: A.v2Revision, actor: A.user.email, documents: clone(workingDocs()) };
+      return { revision: A.v2Revision, actor: A.user.email, selectedYear: A.year, documents: clone(workingDocs()) };
+    }
+    var reviewInProgress = false, outcomeUncertain = false;
+    function checkReview(contract, revision) {
+      if (contract !== V2_HOST_CONTRACT) throw new Error('The workspace and admin versions do not match. Reload the admin.');
+      var source = read();
+      if (revision !== undefined && revision !== source.revision)
+        throw new Error('The working copy changed. Return to the review and check the updated changes.');
+      if (reviewInProgress) throw new Error('Wait for the current save to finish.');
+      return source;
     }
     window.NRV2AdminHost = {
       contract: V2_HOST_CONTRACT,
@@ -155,15 +171,21 @@
           throw new Error('The v2 workspace and admin versions do not match. Close old admin tabs and reload.');
         return read();
       },
+      needsSetup: function (contract) {
+        checkReview(contract);
+        return A.empty;
+      },
       stage: function (input, contract) {
         if (contract !== V2_HOST_CONTRACT)
           throw new Error('The v2 workspace and admin versions do not match. Close old admin tabs and reload.');
         var current = read();
+        if (reviewInProgress || outcomeUncertain) throw new Error('Resolve the publication outcome before staging more changes.');
         if (input.source.revision !== current.revision || norm(input.source.documents) !== norm(current.documents))
           throw new Error('The admin working copy changed. Refresh and review this edit again.');
         var seasonCreate = input.category === 'season-create', worksheetConvert = input.category === 'worksheet-convert';
         var simpleScoring = input.category === 'simple-scoring', classAssignments = input.category === 'class-assignments';
         var calendarWorksheet = input.category === 'calendar-worksheet', calendarUpdate = input.category === 'calendar-update';
+        var classificationUpdate = input.category === 'classification-update';
         var personCreate = input.category === 'person-create';
         var personNumbers = input.category === 'person-numbers';
         var personIdentity = input.category === 'person-identity';
@@ -190,8 +212,15 @@
             norm(input.documents[path]) !== norm(current.documents[path]);
         });
         var sportsYears = [], reconciliation = input.category === 'adjustment-reconcile';
-        var adjustment = input.category === 'adjustment' || reconciliation;
-        if (input.category !== undefined && !adjustment && !seasonCreate && !worksheetConvert && !simpleScoring && !classAssignments && !calendarWorksheet && !calendarUpdate && !personCreate && !personNumbers && !personIdentity && !personPhoto && !finalityConfirmation && !activeRallyUpdate && !siteBasics && !siteLink)
+        var reanchor = input.category === 'adjustment-reanchor';
+        var sourceRetention = input.category === 'manual-source-retain' || !!input.manualSourceRetention;
+        if (input.manualSourceRetention && input.category !== 'manual-source-retain' && !reanchor)
+          throw new Error('Retain manual observations only through the reviewed detach action.');
+        if (!sourceRetention && norm((current.documents[PREPARATION] || {}).manualSourceArchive || []) !==
+          norm((input.documents[PREPARATION] || {}).manualSourceArchive || []))
+          throw new Error('Original manual source archives cannot be changed by an ordinary edit.');
+        var adjustment = input.category === 'adjustment' || reconciliation || reanchor;
+        if (input.category !== undefined && !adjustment && !sourceRetention && !seasonCreate && !worksheetConvert && !simpleScoring && !classAssignments && !calendarWorksheet && !calendarUpdate && !classificationUpdate && !personCreate && !personNumbers && !personIdentity && !personPhoto && !finalityConfirmation && !activeRallyUpdate && !siteBasics && !siteLink)
           throw new Error('Unsupported v2 change category.');
         if (changed.sort().join('\n') !== input.changedPaths.slice().sort().join('\n') ||
           changed.some(function (path) {
@@ -208,7 +237,7 @@
           siteLink && (changed.length !== 1 || changed[0] !== SITE) ||
           personPhoto && (changed.length > 1 || changed.length && changed[0] !== PEOPLE) ||
           personNumbers && (changed.length !== 1 || changed[0] !== MEMBERSHIP_NUMBERS) ||
-          changed.indexOf(PREPARATION) >= 0 && changed.length !== 1 && !adjustment && !simpleScoring && !classAssignments && !calendarWorksheet ||
+          changed.indexOf(PREPARATION) >= 0 && changed.length !== 1 && !adjustment && !sourceRetention && !simpleScoring && !classAssignments && !calendarWorksheet && !classificationUpdate ||
           adjustment && (changed.indexOf(PREPARATION) < 0 || changed.indexOf(PEOPLE) >= 0) ||
           reconciliation && changed.length !== 1 ||
           seasonCreate && (changed.length !== 2 || changed.indexOf(SITE) < 0 || changed.indexOf(seasonCreatePath) < 0))
@@ -252,6 +281,14 @@
               changed.some(function (path) { return norm(input.documents[path]) !== norm(calendarEdit.documents[path]); }))
             throw new Error('The calendar changes do not match the reviewed details.');
         }
+        if (classificationUpdate) {
+          if (!input.classificationUpdate || input.classificationUpdate.reason !== input.reason)
+            throw new Error('Review the correction and its History reason together.');
+          var classificationEdit = AI.updateWorkingClassification(current.documents, input.classificationUpdate);
+          if (norm(changed) !== norm(classificationEdit.changedPaths.slice().sort()) ||
+              changed.some(function (path) { return norm(input.documents[path]) !== norm(classificationEdit.documents[path]); }))
+            throw new Error('The classification changes do not match the reviewed correction.');
+        }
         if (simpleScoring) {
           var scoringSpec = input.simpleScoring;
           if (!scoringSpec || Object.keys(scoringSpec).sort().join(',') !== 'policyId,seasonId' ||
@@ -271,6 +308,40 @@
               changed.some(function (path) { return norm(input.documents[path]) !== norm(classChange.documents[path]); }))
             throw new Error('The class changes do not match the reviewed drafts.');
         }
+        if (sourceRetention) {
+          var retentionSpec = input.manualSourceRetention;
+          if (!retentionSpec || retentionSpec.actor !== current.actor || retentionSpec.reason !== input.reason.trim() ||
+            !sportsYears.length || sportsYears.some(function (year) { return +year !== retentionSpec.year; }))
+            throw new Error('Review the retained manual source and attribution together.');
+          var retainedPrep = AI.retainWorkingManualSource(current.documents, retentionSpec);
+          var suppliedArchive = input.documents[PREPARATION] && input.documents[PREPARATION].manualSourceArchive;
+          if (norm(suppliedArchive) !== norm(retainedPrep.manualSourceArchive))
+            throw new Error('The retained observations do not match the current manual link.');
+          var retainedPath = seasonPath(retentionSpec.year);
+          var retainedBefore = current.documents[retainedPath].rallyesport.results.filter(function (result) {
+            return result.id === retentionSpec.resultId;
+          })[0];
+          var retainedAfter = input.documents[retainedPath].rallyesport.results.filter(function (result) {
+            return result.id === retentionSpec.resultId;
+          })[0];
+          var expectedDetached = clone(retainedBefore);
+          delete expectedDetached.manualTimingLink; delete expectedDetached.timingKeys; delete expectedDetached.nrRoundId;
+          delete expectedDetached.finalityReview; delete expectedDetached.currentFinalityReview; delete expectedDetached.classOrderReview;
+          expectedDetached.stages.forEach(function (stage) { delete stage.nrStage; });
+          var expectedSeason = clone(current.documents[retainedPath]);
+          expectedSeason.rallyesport.results = expectedSeason.rallyesport.results.map(function (result) {
+            return result.id === retentionSpec.resultId ? expectedDetached : result;
+          });
+          if (changed.length !== 2 || changed.indexOf(retainedPath) < 0 || changed.indexOf(PREPARATION) < 0 ||
+            !retainedAfter || norm(retainedAfter) !== norm(expectedDetached) ||
+            norm(input.documents[retainedPath]) !== norm(expectedSeason))
+            throw new Error('Detaching must keep the displayed classification and timing.');
+          if (!adjustment) {
+            var expectedPrep = clone(retainedPrep), suppliedPrep = clone(input.documents[PREPARATION]);
+            if (norm(expectedPrep) !== norm(suppliedPrep))
+              throw new Error('Retaining manual observations cannot change other preparation.');
+          }
+        }
         if (adjustment) {
           if (typeof input.reason !== 'string' || !input.reason.trim())
             throw new Error('Record a reason for this adjustment review.');
@@ -280,21 +351,34 @@
           var oldArchive = beforePrep.adjustmentArchive || [], newArchive = afterPrep.adjustmentArchive || [];
           delete beforePrep.adjustments; delete afterPrep.adjustments;
           delete beforePrep.adjustmentArchive; delete afterPrep.adjustmentArchive;
+          if (sourceRetention) {
+            beforePrep.manualSourceArchive = retainedPrep.manualSourceArchive;
+          }
           if (norm(beforePrep) !== norm(afterPrep)) throw new Error('An adjustment cannot change other private preparation.');
           function adjustmentKey(item) { return JSON.stringify([item.year, item.mode, item.resultId, item.car]); }
           var oldByKey = new Map(oldAdjustments.map(function (item) { return [adjustmentKey(item), item]; }));
           var newByKey = new Map(newAdjustments.map(function (item) { return [adjustmentKey(item), item]; }));
           var keys = new Set(Array.from(oldByKey.keys()).concat(Array.from(newByKey.keys())));
           var modified = Array.from(keys).filter(function (key) { return norm(oldByKey.get(key)) !== norm(newByKey.get(key)); });
-          if (modified.length !== 1) throw new Error('Review exactly one adjustment record.');
           var key = modified[0], archived = newArchive[newArchive.length - 1];
-          if (reconciliation ? !oldByKey.has(key) || newByKey.has(key) ||
+          var validReanchor = reanchor && modified.length > 0 && sportsYears.length > 0 &&
+            norm(oldArchive) === norm(newArchive) && modified.every(function (itemKey) {
+              var oldRecord = oldByKey.get(itemKey), newRecord = newByKey.get(itemKey);
+              return oldRecord && newRecord && sportsYears.every(function (year) { return +year === newRecord.year; }) &&
+                ['year', 'mode', 'resultId', 'car', 'driver', 'codriver', 'aggregate', 'adjustments'].every(function (field) {
+                  return norm(oldRecord[field]) === norm(newRecord[field]);
+                });
+            }) && modified.every(function (itemKey) {
+              var record = newByKey.get(itemKey), first = newByKey.get(modified[0]);
+              return record.year === first.year && record.mode === first.mode && record.resultId === first.resultId;
+            });
+          if (reanchor ? !validReanchor : modified.length !== 1 || (reconciliation ? !oldByKey.has(key) || newByKey.has(key) ||
               newArchive.length !== oldArchive.length + 1 ||
               norm(newArchive.slice(0, -1)) !== norm(oldArchive) || !archived ||
               norm(archived.record) !== norm(oldByKey.get(key)) ||
               archived.actor !== current.actor || archived.reason !== input.reason.trim() :
               !newByKey.has(key) || norm(oldArchive) !== norm(newArchive) ||
-              sportsYears.some(function (year) { return +year !== newByKey.get(key).year; }))
+              sportsYears.some(function (year) { return +year !== newByKey.get(key).year; })))
             throw new Error('Review exactly one adjustment record in its own season.');
         }
         if (finalityConfirmation) {
@@ -405,15 +489,169 @@
         A.v2Revision++; updateBadge();
         return A.v2Revision;
       },
-      close: function (unfinished, publishReview) {
+      publicationReview: function (contract) {
+        var source = checkReview(contract), review = publicationReview();
+        return {
+          revision: source.revision,
+          actor: source.actor,
+          changes: review.list.map(function (item) {
+            return { label: label(item.path), kind: item.kind, binary: Boolean(item.binary),
+              diff: item.binary ? [] : diffLines(item.before || '', item.kind === 'delete' ? '' : item.text).slice(0, 500) };
+          }),
+          errors: review.errors, warnings: review.warnings, people: review.people,
+          unresolvedEntries: review.unresolvedEntries,
+          privateOnly: review.privateOnly, hasPrivateNumbers: hasPrivateMembershipNumbers(),
+          message: timingHistoryMessage() || (A.pubMsg != null ? A.pubMsg : autoMessage(review.list)),
+          messageLocked: Boolean(timingHistoryMessage()), outcomeUncertain: outcomeUncertain
+        };
+      },
+      publishReviewed: async function (revision, message, contract) {
+        checkReview(contract, revision);
+        if (outcomeUncertain) throw new Error('The previous save could not be verified. Do not retry until its History and revision have been checked.');
+        if (typeof message !== 'string' || !message.trim() || message.length > 200)
+          throw new Error('Enter a History description of up to 200 characters.');
+        if (publicationReview().errors.length) throw new Error('Resolve the review errors before publishing.');
+        reviewInProgress = true;
+        try {
+          var result = await publish(message.trim());
+          checkSession(version, user);
+          A.v2Revision = revision + 1;
+          A.pubMsg = null; A.undoMsg = null; A.conflict = null;
+          updateBadge();
+          return result;
+        } catch (error) {
+          if (error.outcomeUncertain) outcomeUncertain = true;
+          // A failed rebase may have changed the local review, even without a commit.
+          if (version === sessionVersion && A.v2Revision !== null) A.v2Revision++;
+          throw error;
+        } finally { reviewInProgress = false; }
+      },
+      downloadWorkingBackup: async function (contract) {
+        checkReview(contract);
+        var text = await backupText();
         read();
+        download('nr-rally-backup-' + new Date().toISOString().slice(0, 10) + '.json', text);
+      },
+      publicationHistory: async function (contract) {
+        checkReview(contract);
+        var groups = await loadHistory();
+        read();
+        return groups.slice(0, 40).map(function (group) {
+          return { id: group.group, at: when(group.at), by: group.by, message: group.message,
+            labels: group.items.map(function (item) { return label(item.path); }),
+            undoable: canUndoReviewed(group) };
+        });
+      },
+      stagePublicationUndo: async function (revision, id, contract) {
+        checkReview(contract, revision);
+        if (outcomeUncertain || changes().length)
+          throw new Error('Resolve the pending save or finish staged changes before undoing a History entry.');
+        reviewInProgress = true;
+        try {
+          var groups = await loadHistory();
+          read();
+          var group = groups.slice(0, 40).find(function (entry) { return entry.group === id; });
+          if (!group || !canUndoReviewed(group))
+            throw new Error('This change can no longer be safely undone here. The data changed since that History entry or includes a photo.');
+          if (!stageUndo(group)) return false;
+          A.undoMsg = 'Undo: ' + group.message;
+          A.v2Revision++;
+          updateBadge();
+          return true;
+        } finally { reviewInProgress = false; }
+      },
+      discardReviewed: async function (revision, contract) {
+        checkReview(contract, revision);
+        if (outcomeUncertain) throw new Error('Keep a backup and verify the previous save before discarding this review.');
+        reviewInProgress = true;
+        try {
+          await reload();
+          read();
+          A.v2Revision = revision + 1;
+        } finally { reviewInProgress = false; }
+      },
+      stageBackupRestore: async function (revision, file, contract) {
+        checkReview(contract, revision);
+        if (outcomeUncertain || changes().length || pendingTiming())
+          throw new Error('Resolve the pending save or finish staged changes before restoring a backup.');
+        reviewInProgress = true;
+        try {
+          var backup = readBackup(await file.text());
+          read();
+          if (!window.confirm('Replace the working copy with this backup? Unreviewed form inputs are not included. Nothing changes on the website until you review and publish.')) return false;
+          await stageAll(backup);
+          A.pubMsg = 'Restore reviewed working backup';
+          A.v2Revision++;
+          updateBadge();
+          return true;
+        } finally { reviewInProgress = false; }
+      },
+      publishedPdfChoices: async function (year, mode, contract) {
+        requirePdfScope(year, mode, contract);
+        var snapshot = await pdfPublished(year, version, user);
+        read();
+        return pdfChoices(snapshot, mode).filter(function (item) {
+          return item.display && item.display.published && item.display.rows.length;
+        }).map(function (item) { return { id: item.id, name: item.display.name }; });
+      },
+      downloadPublishedPdf: async function (year, mode, id, contract) {
+        requirePdfScope(year, mode, contract);
+        return exportPublishedPdf(year, mode, id);
+      },
+      openImportTool: function (selectedYear, contract) {
+        return openUtility(selectedYear, contract, viewAIImport);
+      },
+      openIdentityTool: function (selectedYear, sourceId, contract) {
+        checkReview(contract);
+        if (!(getDoc(PEOPLE) && getDoc(PEOPLE).people || []).some(function (person) { return person.id === sourceId; }))
+          throw new Error('The competitor is missing. Refresh the directory before editing.');
+        return openUtility(selectedYear, contract, function () { return viewCompetitor(sourceId); });
+      },
+      openSettingsTool: function (selectedYear, area, contract) {
+        checkReview(contract);
+        if (area !== 'site' && area !== 'season') throw new Error('Choose a supported settings tool.');
+        if (area === 'season' && years().indexOf(selectedYear) < 0)
+          throw new Error('Create the working season before opening advanced settings.');
+        return openUtility(selectedYear, contract, area === 'site' ? viewSite : viewSeason);
+      },
+      openResultsImport: function (selectedYear, contract) {
+        checkReview(contract);
+        var rounds = season(selectedYear) && season(selectedYear).rounds || [];
+        if (!rounds.length) throw new Error('Add an NR calendar round before importing its classification.');
+        var selected = '';
+        return openUtility(selectedYear, contract, function () {
+          return pageHead(selectedYear + ' · Northern Regions', 'Classification import',
+            'Import from copied official PDF text or CSV. Imported rows remain staged until reviewed in v2.') +
+            '<div class="card">' + fld('Target round', select(function (id) {
+              if (A.imp && A.imp.id === selected && A.imp.text &&
+                !window.confirm('Discard the pasted text and switch rounds?')) { render(); return; }
+              A.imp = null;
+              selected = id;
+              render();
+            }, selected, [['', 'Choose a round']].concat(rounds.map(function (round) {
+              var event = eventById(round.eventId);
+              return [round.id, round.id + (event ? ' · ' + event.name : '')];
+            })), 'id="v2ImportRound"')) +
+            '</div>' + (selected ? importPanel(selected, true) : '');
+        });
+      },
+      close: function (unfinished) {
+        read();
+        if (reviewInProgress || outcomeUncertain) throw new Error('Resolve the publication outcome before leaving this workspace.');
         if (unfinished && !window.confirm('Unfinished v2 input cells will be lost when this workspace closes. Reviewed changes remain staged in the existing admin. Close anyway?')) return;
         A.v2Resume = norm({ revision: A.v2Revision, documents: workingDocs(), bins: A.bins });
         frame.remove(); delete window.NRV2AdminHost;
-        if (publishReview) go('#/publish'); else render();
+        render();
+      },
+      signOut: async function (unfinished) {
+        read();
+        if (reviewInProgress || outcomeUncertain) throw new Error('Resolve the publication outcome before signing out.');
+        if (unfinished && !window.confirm('Unreviewed inputs will be lost when you sign out. Continue?')) return;
+        await signOut();
       },
       handoff: function (unfinished, programmeId) {
         read();
+        if (reviewInProgress || outcomeUncertain) throw new Error('Resolve the publication outcome before leaving this workspace.');
         var prep = getDoc(PREPARATION);
         var plan = prep && prep.programmes.filter(function (item) { return item.id === programmeId; })[0];
         var target = plan && preparationSeason(prep, plan.seasonId);
@@ -427,6 +665,7 @@
       },
       handoffSeason: function (unfinished, seasonId) {
         read();
+        if (reviewInProgress || outcomeUncertain) throw new Error('Resolve the publication outcome before leaving this workspace.');
         var prep = getDoc(PREPARATION);
         var target = preparationSeason(prep, seasonId);
         if (!target || !prep || !(prep.seasons || []).some(function (item) { return item.id === seasonId; }))
@@ -444,6 +683,7 @@
       },
       openLegacy: function (unfinished, section, sourceId, selectedYear) {
         read();
+        if (reviewInProgress || outcomeUncertain) throw new Error('Resolve the publication outcome before leaving this workspace.');
         var routes = { competitors: '#/competitors', site: '#/site', history: '#/history', backups: '#/' };
         var destination = Object.prototype.hasOwnProperty.call(routes, section) ? routes[section] : null;
         if (section === 'person') {
@@ -463,6 +703,38 @@
         go(destination);
       }
     };
+    function requirePdfScope(year, mode, contract) {
+      if (contract !== V2_HOST_CONTRACT || years().indexOf(year) < 0 ||
+          mode !== 'nr' && mode !== 'rs') throw new Error('Choose a working season and competition for the published export.');
+      read();
+    }
+    function openUtility(selectedYear, contract, view) {
+      checkReview(contract);
+      if (outcomeUncertain || pendingTiming() || busyCount)
+        throw new Error('Resolve the pending operation before opening an advanced tool.');
+      return new Promise(function (resolve) {
+        var before = norm({ documents: workingDocs(), bins: A.bins });
+        if (years().indexOf(selectedYear) >= 0) A.year = selectedYear;
+        reviewInProgress = true;
+        frame.hidden = true;
+        A.v2Tool = { view: view, finish: function () {
+          read();
+          if (busyCount) throw new Error('Wait for the current action to finish.');
+          A.v2Tool = null;
+          var changed = before !== norm({ documents: workingDocs(), bins: A.bins });
+          if (changed) A.v2Revision++;
+          reviewInProgress = false;
+          frame.hidden = false;
+          render();
+          frame.focus();
+          resolve(changed);
+        } };
+        render();
+        window.scrollTo(0, 0);
+        var heading = ROOT.querySelector('main h1');
+        if (heading) { heading.tabIndex = -1; heading.focus(); }
+      });
+    }
     frame.src = '../assets/admin-v2/admin.html' + ADMIN_ASSET_QUERY;
     document.body.appendChild(frame);
   }
@@ -503,6 +775,8 @@
       !AI || AI.entryContractVersion !== 2 || typeof AI.validateDocuments !== 'function' ||
       typeof E.finalityDowngrade !== 'function' || typeof AI.keepNrComparisonOnFinalReplacement !== 'function' ||
       AI.preparationContractVersion !== 1 || typeof AI.validatePreparation !== 'function' ||
+      AI.classificationCorrectionContractVersion !== 2 || typeof AI.updateWorkingClassification !== 'function' ||
+      typeof E.timingKey !== 'function' || typeof E.effectiveTimingStages !== 'function' ||
       typeof AI.preparationCatalog !== 'function' || typeof AI.preparationScope !== 'function' ||
       typeof AI.preparationSourceId !== 'function' ||
       typeof AI.nrRulesReviewRequired !== 'function' || typeof AI.confirmSupportedNrRules !== 'function') {
@@ -551,7 +825,7 @@
         });
       }
     });
-    if (MI) MI.validateNumbersDoc(getDoc(MEMBERSHIP_NUMBERS), peopleDoc()).forEach(function (message) {
+    if (MI) MI.validateNumbersDoc(getDoc(MEMBERSHIP_NUMBERS), getDoc(PEOPLE) || { people: [] }).forEach(function (message) {
       issues.push({ level: 'error', path: MEMBERSHIP_NUMBERS, msg: message });
     });
     return issues;
@@ -568,7 +842,7 @@
     return p;
   }
   function knownNames(kind) {
-    var idx = E.peopleIndex(peopleDoc()), unknown = {};
+    var idx = E.peopleIndex(getDoc(PEOPLE) || { people: [] }), unknown = {};
     years().forEach(function (y) {
       var s = season(y); if (!s) return;
       if (kind !== 'results') (s.entryLists || []).forEach(function (l) { l.entries.forEach(function (e) {
@@ -718,8 +992,13 @@
     if (body) headers['Content-Type'] = 'application/json';
     var r;
     try { r = await fetch(DB + path, { method: method, headers: headers, cache: 'no-store', body: body ? JSON.stringify(body) : undefined }); }
-    catch (e) { throw new Error('Couldn\'t reach the database. Check your internet connection and try again.'); }
+    catch (e) {
+      if (opt.commit) throw uncertainCommit();
+      throw new Error('Couldn\'t reach the database. Check your internet connection and try again.');
+    }
     var j = null; try { j = await r.json(); } catch (e) { j = null; }
+    if (opt.commit && (r.status >= 500 || r.ok && !Array.isArray(j && j.writeResults)))
+      throw uncertainCommit();
     if (r.ok) return j;
     if (r.status === 404 && opt.allow404) return null;
     var code = (j && j.error && j.error.status) || '', err = new Error((j && j.error && j.error.message) || ('The database returned ' + r.status));
@@ -729,6 +1008,11 @@
       if (A.mode && version === sessionVersion) { clearSession(); signInState.err = err.message; render(); }
     } else if (opt.commit && (code === 'FAILED_PRECONDITION' || code === 'ALREADY_EXISTS' || code === 'ABORTED' || code === 'NOT_FOUND')) err.conflict = true;
     throw err;
+  }
+  function uncertainCommit() {
+    var error = new Error('The database did not confirm the save. Download a backup and check History and revision before attempting another save.');
+    error.outcomeUncertain = true;
+    return error;
   }
   async function listAll(coll, extra) {
     var out = [], tok = '';
@@ -775,12 +1059,13 @@
     var res = await Promise.all([fs('GET', '/config/admins', null, { allow404: true }), fs('GET', '/config/revision', null, { allow404: true })]);
     var admins = adminsOf(res[0]);
     requireAdmin(admins, version, user);
-    A.docs = {}; A.meta = {}; A.bins = {}; A.photoCache = {}; A.history = null; A.dropPublic = [];
+    var loaded = {}, meta = {};
     docs.forEach(function (d) {
       var p = pathFor(docKey(d)); if (!p) return;
       var obj; try { obj = JSON.parse(fsObj(d.fields).json); } catch (e) { throw new Error(label(p) + ' in the database isn\'t valid data (' + e.message + ').'); }
-      A.docs[p] = { orig: norm(obj), obj: obj, deleted: false }; A.meta[p] = d.updateTime;
+      loaded[p] = { orig: norm(obj), obj: obj, deleted: false }; meta[p] = d.updateTime;
     });
+    A.docs = loaded; A.meta = meta; A.bins = {}; A.photoCache = {}; A.history = null; A.dropPublic = [];
     A.admins = admins; A.rev = revOf(res[1]);
     A.empty = !A.docs[SITE];
     if (!A.empty) afterLoad();
@@ -891,8 +1176,23 @@
 
   /* The published copy: rebuilt from the full working copy on every publish. Only fields meant for the public
      are copied, so private fields added to the working data later never reach the website. */
+  function legacyPublicTimingConflicts() {
+    var conflicts = [];
+    years().forEach(function (year) {
+      var rs = (season(year) || {}).rallyesport;
+      ((rs && rs.results) || []).forEach(function (result) {
+        var field = E.rallyeSportOldReaderConflict(result);
+        if (field)
+          conflicts.push(year + ' · ' + (result.title || result.id) +
+            ': source-backed RS ' + field + ' correction is on hold because older public readers cannot safely read it.');
+      });
+    });
+    return conflicts;
+  }
   function publicDocs() {
     if (membershipContractError()) throw new Error(membershipContractError());
+    var conflicts = legacyPublicTimingConflicts();
+    if (conflicts.length) throw new Error(conflicts.join('\n'));
     var out = [], st = clone(site()); delete st.repo;
     out.push({ id: 'site', json: JSON.stringify(st) });
     out.push({ id: 'people', json: JSON.stringify(MI.publicPeople(peopleDoc())) });
@@ -1089,6 +1389,12 @@
     afterLoad();
     return true;
   }
+  function canUndoReviewed(group) {
+    return group.items.length > 0 && group.items.every(function (item) {
+      if (photoIdOf(item.path) || item.path === SITE && item.before == null) return false;
+      return norm(getDoc(item.path)) === norm(item.after == null ? null : JSON.parse(item.after));
+    });
+  }
   async function saveAdmins(list) {   // takes effect immediately (it isn't part of a publish)
     var r = await fs('POST', ':commit', { writes: [{ update: { name: NAME + 'config/admins', fields: fsFields({ emails: list }) }, currentDocument: { updateTime: A.admins.updateTime } }] }, { commit: true });
     A.admins = { list: list, updateTime: r.writeResults[0].updateTime };
@@ -1232,6 +1538,27 @@
       return { id: round.id, display: window.NRPublicModel.result(snapshot.model, 'nr', round.id, 'classification') };
     });
   }
+  async function exportPublishedPdf(year, mode, id) {
+    var version = sessionVersion, user = A.user;
+    var current = await pdfPublished(year, version, user, year === 2026);
+    var item = pdfChoices(current, mode).filter(function (candidate) { return candidate.id === id; })[0];
+    if (!item || !item.display || !item.display.published || !item.display.rows.length)
+      throw new Error('No published classification is available for this selection.');
+    var raw = mode === 'nr' ? current.rounds[id] : (current.season.rallyesport.results || []).filter(function (result) {
+      return result.eventId === id;
+    })[0];
+    if (!window.NRClassificationPDF) throw new Error('PDF export scripts are unavailable.');
+    var numbers = current.numbers ? MI.exportRows(item.display.rows, current.numbers,
+      current.privatePeople, current.publicPeople) : null;
+    await window.NRClassificationPDF.download(item.display, raw, mode, function () {
+      return verifyPdfSnapshot(current, version, user);
+    }, numbers);
+    var unresolved = numbers ? numbers.reduce(function (count, row) {
+      return count + (row.driver.unresolved ? 1 : 0) + (row.codriver.unresolved ? 1 : 0);
+    }, 0) : 0;
+    return 'Classification PDF downloaded.' + (unresolved ?
+      ' Membership numbers omitted for ' + unresolved + ' unresolved crew roles.' : '');
+  }
   function viewPdfExports() {
     var html = pageHead('Published results', 'PDF exports', 'Export a published classification. Unpublished working edits are never used.');
     if (A.mode !== 'live') return html + '<div class="card">PDF export is unavailable in simulation. Use an authorized live admin session.</div>';
@@ -1264,31 +1591,16 @@
       '</div><p>Published status: <b>' + esc(display ? display.state : 'Unavailable') + '</b></p>' +
       (!display || !display.published || !display.rows.length ? '<p>No published classification is available for this selection.</p>' : '') +
       btn(async function () {
-        var version = sessionVersion, user = A.user, mode = state.mode, id = state.id, year = state.year;
-        var current = await pdfPublished(year, version, user, year === 2026);
-        var item = pdfChoices(current, mode).filter(function (candidate) { return candidate.id === id; })[0];
-        if (!item || !item.display || !item.display.published || !item.display.rows.length)
-          throw new Error('No published classification is available for this selection.');
-        var raw = mode === 'nr' ? current.rounds[id] : (current.season.rallyesport.results || []).filter(function (result) {
-          return result.eventId === id;
-        })[0];
-        if (!window.NRClassificationPDF) throw new Error('PDF export scripts are unavailable.');
-        var numbers = current.numbers ? MI.exportRows(item.display.rows, current.numbers,
-          current.privatePeople, current.publicPeople) : null;
-        await window.NRClassificationPDF.download(item.display, raw, mode, function () {
-          return verifyPdfSnapshot(current, version, user);
-        }, numbers);
-        var unresolved = numbers ? numbers.reduce(function (count, row) {
-          return count + (row.driver.unresolved ? 1 : 0) + (row.codriver.unresolved ? 1 : 0);
-        }, 0) : 0;
-        toast('Classification PDF downloaded.' + (unresolved ?
-          ' Membership numbers omitted for ' + unresolved + ' unresolved crew roles.' : ''), 'good');
+        toast(await exportPublishedPdf(state.year, state.mode, state.id), 'good');
       }, 'Export Classification PDF', 'primary', !display || !display.published || !display.rows.length ? 'disabled' : '');
     html += '<p class="small muted">Authorized 2026 exports include saved private competitor numbers where identities are verified. Handle downloaded PDFs as private data. PDF rendering uses local pinned libraries only.</p>';
     html += '</div>';
     return html;
   }
-  function go(h) { if (location.hash === h) render(); else location.hash = h; }
+  function go(h) {
+    if (A.v2Tool && (h === '#/publish' || h === '#/competitors')) { A.v2Tool.finish(); return; }
+    if (location.hash === h) render(); else location.hash = h;
+  }
   function updateBadge() {
     var n = changes().length, pending = pendingTiming(), el = document.getElementById('chg');
     if (el) { el.textContent = pending ? 'Timing correction awaiting review' :
@@ -1307,6 +1619,14 @@
     binds = {}; acts = {}; liveRefresh = null;
     var keepY = window.scrollY;
     if (!A.mode) { ROOT.innerHTML = viewSignIn(); return; }
+    if (A.v2Tool) {
+      var utility;
+      try { utility = A.v2Tool.view(); }
+      catch (error) { utility = '<div role="alert">' + esc(error.message) + '</div>'; }
+      ROOT.innerHTML = '<main class="adm-main"><div class="actions">' +
+        btn(A.v2Tool.finish, 'Return to v2 review') + '</div>' + utility + '</main>';
+      return;
+    }
     var r = route();
     var html;
     if (!site()) r = { view: 'import' };
@@ -1357,7 +1677,9 @@
   }
   async function signOut() {
     if (A.mode && (changes().length || pendingTiming()) && !window.confirm('You have unpublished changes. Leave and lose them?')) return;
-    clearSession(); signInState.denied = ''; signInState.err = ''; location.hash = '#/'; render();
+    clearSession(); signInState.denied = ''; signInState.err = '';
+    window.history.replaceState(null, '', location.pathname + location.search);
+    render();
     try { await (await auth()).signOut(); }
     catch (e) { signInState.err = 'Sign-out failed: ' + authError(e); render(); }
   }
@@ -1475,6 +1797,7 @@
       '<p class="small muted">You stay signed in until you close this tab or choose Sign out. Changes are recorded with your name.</p></div></div>';
   }
   async function enter() {   // after Google sign-in: check access, then load the data
+    var launchWorkspace = !location.hash;
     var au = await auth(), u = au.user(); if (!u) return;
     clearSession(); A.user = u; var version = sessionVersion;
     try { await liveLoad(version, u); }
@@ -1482,7 +1805,14 @@
     checkSession(version, u); A.user = u;
     A.mode = 'live'; signInState.err = ''; signInState.denied = '';
     toast('Signed in as ' + u.email, 'good');
-    go(A.empty ? '#/import' : '#/');
+    if (launchWorkspace) render();
+    else go(A.empty ? '#/import' : '#/');
+    if (launchWorkspace) {
+      try { await openV2(); }
+      catch (error) {
+        if (version === sessionVersion) toast('Could not open the admin workspace: ' + error.message, 'bad');
+      }
+    }
   }
   function viewImport() {
     var html = pageHead('First-time setup or recovery', 'Load the results data', 'The database is empty. Load a backup file once, check it, then publish. After that, everything is edited here. The site\'s code never contains results data.');
@@ -2743,6 +3073,8 @@
     html += data.events.map(function (event, eventIndex) {
       if (event.id !== r.b) return '';
       var result = data.results.filter(function (r) { return r.eventId === event.id; })[0];
+      if (result && result.manualTimingLink) return '<div class="card"><h3>' + esc(event.name) +
+        '</h3><p>This manual classification follows its NR master. Open v2 to review the linked classification and timing changes.</p></div>';
       var nrRoundChoices = [['', 'Standalone RS event (no NR round)']].concat((s.rounds || []).map(function (round) { return [round.id, round.id + ' · ' + ((eventById(round.eventId, A.year) || {}).name || round.eventId)]; }));
       var stages = result ? result.stages || [] : [];
       var nrRaw = result && result.nrRoundId ? rawRound(result.nrRoundId, A.year) : null;
@@ -3328,11 +3660,28 @@
     });
     var msg = parts.join('; '); return msg.length > 72 ? parts[0] + ' and ' + (parts.length - 1) + ' more change' + (parts.length > 2 ? 's' : '') : (msg || 'Update results data');
   }
+  function publicationReview() {
+    var list = changes(), privateOnly = privateOnlyChanges(list), errors = [], warnings = [];
+    if (!list.length && A.empty) return { list: list, errors: errors, warnings: warnings, people: [],
+      privateOnly: privateOnly, unresolvedEntries: [] };
+    publishIssues().forEach(function (i) {
+      if (i.level === 'error') errors.push(label(i.path) + ': ' + i.msg);
+      if (i.level === 'warn') warnings.push(label(i.path) + ': ' + i.msg);
+    });
+    if (!privateOnly) legacyPublicTimingConflicts().forEach(function (conflict) { errors.push(conflict); });
+    years().forEach(function (y) { try { model(y); } catch (e) { errors.push(y + ' season can\'t be calculated: ' + e.message); } });
+    var people = withoutAutomaticPeople(list) ? [] : legacyUnknownNames().map(function (name) {
+      var similar = E.similarNames(name, peopleDoc());
+      return { name: name, similar: similar[0] || '' };
+    });
+    return { list: list, errors: errors, warnings: warnings, people: people, privateOnly: privateOnly,
+      unresolvedEntries: withoutAutomaticPeople(list) ? [] : knownNames('entries') };
+  }
   function viewPublish() {
-    var list = changes(), unknown = legacyUnknownNames(), entryUnknown = knownNames('entries');
+    var review = publicationReview(), list = review.list, unknown = legacyUnknownNames(), entryUnknown = knownNames('entries');
     var privatePreparationOnly = list.length === 1 && list[0].path === PREPARATION;
     var privateNumbersOnly = list.length === 1 && list[0].path === MEMBERSHIP_NUMBERS;
-    var privateOnly = privateOnlyChanges(list);
+    var privateOnly = review.privateOnly;
     var suppressAutomaticPeople = withoutAutomaticPeople(list);
     var html = pageHead(A.mode === 'live' ? esc(A.user.email) : 'Demo mode', 'Review &amp; publish', A.mode === 'live' ?
       (privatePreparationOnly ? 'Saving records this private preparation in History without changing the public website.' :
@@ -3346,10 +3695,8 @@
           'The public site shows it now; refresh the page if it\'s already open. <a href="../#/' + A.year + '" target="_blank" rel="noopener">Open the site ↗</a>') + '</div></div>';
     }
     if (!list.length && !unknown.length && !entryUnknown.length && !pendingTiming()) return html + '<div class="card empty"><h2>Nothing to publish</h2><p>Changes you make in the other sections collect here until you publish them.</p></div>';
-    var errors = [], warns = [];
+    var errors = review.errors, warns = review.warnings;
     if (!suppressAutomaticPeople) html += entryIdentityNotice();
-    publishIssues().forEach(function (i) { if (i.level === 'error') errors.push(label(i.path) + ': ' + i.msg); if (i.level === 'warn') warns.push(label(i.path) + ': ' + i.msg); });
-    years().forEach(function (y) { try { model(y); } catch (e) { errors.push(y + ' season can\'t be calculated: ' + e.message); } });
     html += '<div class="card"><h3>' + list.length + ' change' + (list.length === 1 ? '' : 's') + '</h3><div class="changes">' + list.map(function (c) {
       var kind = { add: 'New', update: 'Changed', 'delete': 'Removed' }[c.kind];
       var body = '';
@@ -3382,11 +3729,11 @@
     return html;
   }
   async function reload() {
+    var version = sessionVersion, user = A.user;
+    if (A.mode === 'live') await liveLoad(version, user); else if (A.mode === 'demo') await demoLoad(version, user); else throw new Error('Sign in again to reload.');
     A.imp = null; A.open = {}; A.pubMsg = null; A.undoMsg = null; A.rsTimingDrafts = {};
     A.nrTimingDrafts = {}; A.nrStageInputs = {}; A.rsLinkDrafts = {};
     A.timingReasons = []; A.timingReasonDrafts = {}; A.v2Revision = null; A.v2Resume = null; A.v2ProfileGuard = false; A.v2PhotoGuard = false; A.v2SiteGuard = false;
-    var version = sessionVersion, user = A.user;
-    if (A.mode === 'live') await liveLoad(version, user); else if (A.mode === 'demo') await demoLoad(version, user); else throw new Error('Sign in again to reload.');
     toast('Reloaded the latest data.', 'good'); if (A.empty) go('#/import'); else render();
   }
 

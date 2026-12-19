@@ -49,9 +49,7 @@ function assignmentSource(state, documents, entry) {
   const rows = result?.entries?.filter(item => String(item.car) === String(entry.car)) || [];
   if (rows.length !== 1) return null;
   const row = rows[0], car = String(row.car);
-  const sourceFingerprint = E.sha256Text(JSON.stringify([year, mode, resultId, car,
-    row.driver || '', row.codriver || '', row.class || '', row.scoredClass || '',
-    entry.className || '', row.vehicle || '']));
+  const sourceFingerprint = AI.classificationClassFingerprint(year, mode, resultId, row, entry.className || '');
   return { year, mode, resultId, car, sourceFingerprint };
 }
 
@@ -117,8 +115,32 @@ function addPreparation(state, documents) {
         throw new Error('A working rally ID refers to a different imported rally.');
       if (!imported) state.events.push({ id: eventId, seasonId, name: String(event.name || ''), date: '',
         venue: String(event.venue || ''), sourceId: event.id, workingCatalogueOnly: true,
-        sourceEvidence: { dates: event.dates } });
+        sourceEvidence: { dates: event.dates, ...(catalogue.mode === 'nr' ? { links: event.links } : {}) } });
     }
+  }
+  for (const event of state.events) {
+    const match = /^season:(nr|rs):(\d{4})$/.exec(event.seasonId);
+    if (!match || !event.sourceId) continue;
+    const [, mode, year] = match, season = documents[`data/seasons/${year}/season.json`];
+    if (!season) continue;
+    const owner = mode === 'nr' ? season : season.rallyesport;
+    if (!owner) continue;
+    event.entryEvidence = {
+      mode, list: clone((owner.entryLists || []).find(list => list.eventId === event.sourceId) || null),
+      rounds: mode === 'nr' ? (season.rounds || []).filter(round => round.eventId === event.sourceId)
+        .map(round => ({ id: round.id, label: [round.id, round.day, round.date].filter(Boolean).join(' · ') })) : []
+    };
+    const targets = mode === 'nr' ?
+      (season.rounds || []).filter(round => round.eventId === event.sourceId)
+        .map(round => ({ id: round.id, label: [round.id, round.day, round.date].filter(Boolean).join(' · '),
+          classified: Boolean(round.results || documents[`data/seasons/${year}/rounds/${round.id}.json`]) })) :
+      [{ id: event.sourceId, label: event.name,
+        classified: (season.rallyesport?.results || []).some(result => result.eventId === event.sourceId) }];
+    event.worksheetTargets = targets.flatMap(({ id, label, classified }) => {
+      const sheet = saved?.worksheets?.find(item =>
+        item.year === Number(year) && item.mode === mode && item.targetId === id);
+      return sheet ? [{ id, label, programmeId: sheet.programmeId }] : classified ? [] : [{ id, label }];
+    });
   }
   if (!saved) { syncClassAssignments(state, documents); checkState(state); return state; }
   for (const vehicle of saved.vehicles || []) state.vehicles.push({ ...clone(vehicle), privatePreparation: true });
@@ -164,7 +186,8 @@ function publicState(state) {
     people: state.people.map(({ privateNumbers, privateNumbersIssue, ...person }) => person),
     vehicles: state.vehicles.filter(item => !item.privatePreparation),
     seasons: state.seasons.filter(item => !item.privatePreparation && !item.workingCatalogueOnly),
-    events: state.events.filter(item => !item.privatePreparation && !item.workingCatalogueOnly),
+    events: state.events.filter(item => !item.privatePreparation && !item.workingCatalogueOnly)
+      .map(({ worksheetTargets, entryEvidence, ...event }) => event),
     programmes: state.programmes.filter(item => !item.privatePreparation),
     policies: state.policies.filter(item => !item.privatePreparation),
     entries: state.entries.filter(item => !privateProgrammes.has(item.programmeId)) };

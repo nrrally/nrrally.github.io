@@ -2,21 +2,47 @@
 
 ## V2 admin workflow
 
-1. Sign in at `/admin/`, close old admin tabs, then choose **Open v2**. A new
-   workspace opens from a clean working copy; a conflicting or changed revision
+The isolated structural-correction repair retains the previous manual link and
+its original observations in protected working source archives when you choose
+**Unlink this RS round**. After that explicit reviewed publication, you can add
+an independent RS stage with times, retaining valid event and existing-stage
+adjustments, then review a new NR-master link. The new link has its own reviewed
+baseline; original observations remain recoverable from the current protected
+working backup. Already-final results need renewed finality confirmation.
+General stage/crew removal and decisions referring to cancelled stages remain
+separate limits. This repair is not yet in the existing fictional preview or live site.
+
+1. Close old admin tabs and sign in at `/admin/`. V2 opens automatically when
+   working data exists. A conflicting or changed revision
    requires a fresh review. Directly opening the frame does not grant access.
 2. Select the season and NR or RS. **Season & rallies** prepares calendar
    targets, programmes and stages; **People & vehicles** maintains supported
    profiles, optional private identifiers and preparation vehicles.
+   For an existing NR rally, **Add a round to this rally** creates an empty
+   calendar round without changing its existing rounds or results. Use **Official
+   entry evidence** to record or update the selected NR or RS rally's entries.
+   Add genuinely new competitors first, and record NR day coverage only where
+   the source supports it. An entry does not award points or establish a start.
 3. In **Entries & timing**, select a rally and car. Choose **Assign class**,
    review the class draft, then **Review saved classes for publication**.
    The printed source class is retained. The archived RS scoring policy requires
    an explicit simple-points transition before an individual class can change.
-4. Enter or correct times and statuses, or create a private results worksheet
-   for a new classification. A source link, document or AI Import is not required
+4. For an existing rally, open **Season & rallies → Enter results for this rally**.
+   Choose the existing NR round or RS event and enter its stage count, or resume
+   its existing worksheet. To use custom stage labels, add a programme first.
+   Enter crews, times, penalties, totals and positions in the private worksheet
+   and explicitly review the complete classification. A source link, document or AI Import is not required
    for manual worksheets. Review totals, positions and finality; supported timing
    corrections retain original observations and require a reason. Additions and
    corrections may require finality to be confirmed again.
+   For a new RS classification, the worksheet also accepts CSV or tab-separated
+   spreadsheet rows through **Import a spreadsheet into this worksheet**.
+   Include car, driver, class, total, status or position, and `SS1`, `SS2` etc.
+   Stage labels and order must exactly match the worksheet. Quoted delimiters
+   and escaped quotes are supported; unsupported statuses and malformed rows
+   are refused. Review all values and warnings before replacing worksheet rows.
+   Save the original source privately and record its title and link. This does
+   not import directly over an existing classification or read PDF text.
 5. To configure points, open **Season & rallies -> Points profiles -> Create a
    reviewed profile version**. Enter class and overall values from first place
    onward, with optional class-specific scales; `0` disables a component. Review
@@ -24,13 +50,85 @@
    season is an explicit scoring transition, not automatic historical migration.
    Unconfigured places, ties and unsupported awards stay unavailable. Valid
    classifications can be published before points are configured.
-6. Choose **Review & publish** to leave v2, inspect all working changes and
-   publish through the existing guarded transaction. A private preparation save
-   does not publish public data. History can stage grouped undo; photo bytes are
+6. Choose **Review & publish** in v2, inspect the staged changes and choose
+   **Save private changes** or **Publish to the website**. Unreviewed form inputs
+   are not included. Review setup, points and linking as separate batches when
+   the locked History description reaches its limit; staging will tell you
+   when a batch needs publishing or discarding. **Load History** can stage undo for unchanged JSON records;
+   photo bytes are
    not in History, so back up before staging a photo change.
 
-V2 handles the supported flows above; use the existing admin for unsupported
-operations and settings. Unfinished frame inputs can be lost when the frame closes.
+**Review & publish** also offers a published-classification PDF and protected
+working-backup restore. **Content & recovery → Open document import** and a
+profile's **Advanced identity review** open focused tools over the current
+workspace; edits return to v2's review and are not published automatically.
+For official NR results copied from a supported PDF or supplied as CSV, use
+**Season & rallies → Advanced season settings → Import NR classification**.
+Choose the exact target round, check the parsed times and totals, then return
+to **Review & publish**. Replacing a classification with retained original
+timing or a linked RS result is blocked; use reviewed corrections instead.
+For a supported saved classification, select a crew in **Entries & timing**
+and open **Correct car, crew or vehicle**. Choose existing competitor profiles
+and enter a reason. In **Season & rallies**, **Correct a saved stage label**
+preserves its times; RS stage IDs remain unchanged. For a linked result, correct
+the shared driver or co-driver in the NR master. An NR car-number or stage-label
+correction updates the relevant RS mapping, not RS's own car number, vehicle or
+stage label. Correct those RS fields in its own workspace without detaching it,
+except that a source-backed RS car-number or RS stage-label correction is
+temporarily held: an older public reader misinterprets its retained source.
+Changing an NR car can also be held at publication when it remaps an added
+crew in a source-backed linked RS result. Preserve the recorded source and
+review the affected result rather than removing its evidence.
+Manual classifications without raw timing are not subject to that hold.
+The timing source, penalty decisions and explicit class drafts are retained.
+Review the before/after details for the affected results; reconfirm any previously
+final result, then publish or use History to stage undo. Duplicate keys, stale
+or conflicting evidence and a separate NR scoring-credit override that conflicts
+with a crew correction require reconciliation. Do not delete evidence to proceed.
+**RS round and championship details** in
+**Season & rallies** reviews the RS round number, associated NR event, explicit
+championship decision and evidence independently of NR scoring.
+NR PDF/CSV import, advanced
+settings and identity review open focused existing tools from v2 and return
+to its review, rather than switching to the Classic navigation. A general
+RS PDF importer and replacement import for an existing RS result are not
+available; the private worksheet supports the CSV/TSV route described above.
+The historical RS timing spreadsheet intake has a 2026-specific contract,
+not an assumed 2027 one. Unfinished inputs can be lost when the workspace closes.
+For a manually entered RS classification, stage times, event/stage adjustments,
+stage cancellation and finality can be reviewed and published from v2. In
+**Season & rallies**, select an active RS stage and record a reason to cancel it.
+At least one stage must remain. The remaining classification is recalculated;
+the removed observations and mappings remain in History. Event adjustments
+are retained. Saved active or withdrawn adjustment evidence on the cancelled
+stage blocks this operation rather than discarding that evidence. Adjustments recalculate
+the current classification without pretending the original source changed.
+For shared stages, open the NR round under **Season & rallies → One-time copy
+to a manual RS result**. Select the RS result, map only the shared stages, and
+choose whether to copy NR observations into blank RS cells. Review and stage the
+snapshot before publishing. Nonblank RS times, reported totals, positions and
+penalties are retained; check them before confirming finality. Later NR
+corrections do not update RS. Change or remove a mapping there before cancelling
+a mapped NR stage; the RS value stays, but its old copy attribution is cleared.
+History retains prior versions. To have a standalone manual RS result from 2027
+onward follow NR instead, use **Link an RS round to this NR master**. Remove any
+existing snapshot association first, then map every RS stage and crew and review
+the replacement times. Stage and publish through Review & publish. Linked RS stage
+times are view-only; correct them in the NR master. RS status and penalties are
+reviewed separately from the master and are not copied from NR. A change to the
+effective classification clears its finality confirmation. If the previous
+classification was final, the publication guard requires a fresh confirmation
+of the exact corrected result before publishing. If the mapped
+classification is incomplete or tied, resolve the official result before linking
+or applying the correction. Adding, removing or remapping a crew or stage in
+an ongoing manual link is not a label or crew-details correction. Restructuring
+requires a separate decision to detach; ordinary corrections do not.
+Detaching after a mapped cancellation keeps the remaining effective
+times, unless saved adjustment evidence refers to a cancelled stage. Use History to
+review and undo the coupled update. Neither option inherits 2026 intake policy.
+For independent manual classifications, a reviewed time correction after a
+penalty also preserves the private adjustment evidence. If that evidence was
+already stale, reconcile it before correcting the affected timing.
 An existing later NR-only season can be edited without creating RallyeSport data.
 For later seasons, an outdated AI-imported rules review remains in the working
 record as a warning; it does not prevent valid classifications or a reviewed
@@ -433,7 +531,7 @@ exclusion list. No TEST option or automatic conversion is supported for champion
 imports. Unknown categories/statuses must be resolved explicitly; a general bad input
 cannot use the launch exception. Publication/backup-restore validation uses these same
 rules. Subsequent 2026 entries retain the selected policy without needing new roster
-decisions. Generic AI/PDF/spreadsheet imports are still NR-only; they are not an RS
+decisions. Generic AI and PDF imports are still NR-only; they are not an RS
 classification importer and must not be used to normalize RS TEST evidence.
 
 The remaining legacy membership/invitation/TEST instructions below apply only when the

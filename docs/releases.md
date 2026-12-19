@@ -6,6 +6,81 @@ Update this file **before every push**, together with affected documentation.
 After an approved deployment, verify its actual SHA/status and record that separately.
 Do not put private History identifiers, account identities, property IDs or backups here.
 
+## Separate v2 release candidate (not deployed)
+
+The user authorized a code-only deployment when this candidate is ready. This
+does not authorize publishing or changing sporting data, provider rules or
+configuration. The candidate combines the existing v2 work and the linked
+structural repair, retaining uncommitted prototype and documentation separately
+from the preview worktree. The coordinated shell cache version is `v2-8`;
+the admin host and frame use `nrrally-v2-host-31`. No data migration is planned.
+The authorized destination is `main` for the existing GitHub Pages site.
+
+The isolated candidate passed type checking, an admin/public production build,
+the bridge and AI checks, the public-reader suite, a fictional packaged season
+walkthrough and post-idle host mismatch checks. A local Firestore emulator
+rehearsal covered linked detach, stage addition and relink with adjustments,
+protected original observations, public readback and exact History undo.
+An actual pre-release public reader rejects source-backed RS car and stage-label
+corrections. Omitting raw source changes calculated class-order and finality
+semantics, so the candidate instead holds those two corrections and prevents
+publishing incompatible records. Other supported corrections remain available.
+The emulator verified both holds before write and exact History undo for the
+unaffected linked journey. Retire existing admin tabs. Version guards do not prevent a matching old editor
+from refreshing and later writing. A code-only rollback after such data is
+published is unsafe: retain compatible code or separately authorize and review
+the atomic working/public/revision/History restore from protected before-images.
+Focused checks ran `node --test` for the working bridge, RS scoring, spreadsheet
+and worksheet intake, followed by TypeScript, both production builds, the
+packaged fictional browser walkthrough, public reader/browser checks and the
+local Firestore emulator rehearsal. The actual pre-release reader was checked
+anonymously; no production test writes or analytics collections were made.
+The preceding Pages build for the current `main` had remained reported as
+building; verify the new deployment and its actual commit rather than assuming
+that a successful push reaches the site.
+
+For a new RS classification, a private worksheet can preview and explicitly
+review CSV/TSV rows before staging and conversion. The shared spreadsheet parser
+preserves quoted delimiters and escaped quotes and refuses unsupported statuses,
+conflicting positions, duplicate columns and malformed rows. An existing RS
+classification cannot be replaced this way. General RS PDF intake, general
+removal of saved crews or stages, and disposition of adjustment evidence for
+cancelled stages remain unsupported. The emulator does not prove live sign-in, actual data acceptance,
+cache replacement or provider-level minimum-client enforcement. The protected
+Firestore snapshot excludes photos, Auth, indexes, rules and provider
+configuration. Confirm those recovery requirements before any deployment.
+
+## Isolated manual-link structural repair (not deployed)
+
+Adopted into a separate release candidate without changing the preview worktree.
+No push, production write, migration or provider-rule change has been made.
+
+The repair reanchors verified adjustments before RS stage/crew addition and
+manual relinking parity checks, and uses the reanchor category only when the
+private records actually changed. Reviewed detach appends attributed,
+integrity-checked original link snapshots to current private preparation;
+ordinary host staging cannot overwrite them. Host/frame contract is
+`nrrally-v2-host-31`; original source and later link baselines are explicitly distinct.
+
+Focused synthetic checks cover manual detach/add-stage/relink with event and
+stage adjustments. An actual local Firestore emulator/browser-host rehearsal
+published the provisional journey, read the public result, and restored all
+initial working documents through four exact History undos. The older
+host/frame rejected unsupported manual links without sending commits; an old
+public reader still displayed a corrected car but rejected its raw-timing
+scoring because it compares source/effective car keys without `timingKeys`.
+The current reader preserves the fixture's evidence-related scoring state.
+
+Required rollout: compatible public reader/shared engine first, then matching
+AI helper, host and packaged frame; retire old editor tabs before new-format
+writes. Do not strip provenance to satisfy old readers. Rollback requires
+compatible readers/editors and any separately authorized exact data restore.
+Existing rules do not enforce a minimum client version. General crew/stage
+removal, cancelled-stage adjustment decisions, general RS PDF ingestion and live
+sign-in/provider/cache acceptance remain limitations. Existing finality gates
+remain in force. The user authorized a code-only deployment once the candidate
+is ready; publication of real sporting data is not authorized by that request.
+
 ## Before EVERY push
 
 1. Read [AGENTS.md](../AGENTS.md). Confirm the current request expressly authorizes the
@@ -30,6 +105,162 @@ Do not put private History identifiers, account identities, property IDs or back
 
 This is a human/agent release invariant, not a pre-push hook or CI gate. A failed check
 must be addressed; there is no automation that can infer approvals or certify private recovery.
+
+## 2027 admin consolidation (local candidate)
+
+Latest local candidate: v2 corrects saved crew, car, vehicle and stage labels
+for supported independent, source-backed and linked classifications, subject to
+the source-backed RS car and stage-label holds above. NR remains
+the master for shared timing and crew roles; RS retains its own car, stage label,
+vehicle, class and penalties. Corrections preserve original observations and
+verified adjustment and class-draft decisions, show affected results for review,
+and require fresh finality confirmation where applicable. Desktop and narrow
+fictional browser journeys exercised reviewed publication, the public
+classification, reopen and exact History undo with independent RS unchanged.
+Focused regressions checked raw observations, retained copy attribution and
+stale evidence rejection. No points policy or production data was changed.
+
+Deploy the shared engine, correction helper, host and frame with the matching
+public bundle and `v2-8` shells; retire old admin tabs. A rollback after saving
+corrected source keys must preserve compatible code or review an atomic data
+restore. General RS PDF import, replacement CSV import, restructuring an ongoing manual link,
+and provider-level recovery remain separate. The fictional rehearsal does not
+certify live sign-in or Firestore rules. No migration has run; this candidate
+has not been pushed or deployed.
+
+Packaged release walkthrough: edited the existing fictional 2027 event, then
+prepared an empty fictional season, two NR rounds and an RS rally, selected
+an existing driver and a newly created co-driver, saved both classifications
+and applied separate points profiles with explicit zero components. Reopened
+and checked NR and RS standings after the reviewed link, then undid the link
+without changing the setup. The frame now displays the actual host refusal
+when a staged batch exceeds the History description limit, rather than a generic
+failure, and no longer directs empty working calendars to Classic. The optional
+interactive rehearsal uses the same packaged frame and isolated in-memory
+fixtures, with valid mock timestamps after the tenth write and a post-idle
+publication and reload. The host/frame mismatch guard was exercised in both
+directions. A matching old host and frame are not blocked by that guard after
+new data is published; retire all old tabs as described in recovery.
+This does not unlock post-link roster or programme restructuring,
+general RS PDF/CSV ingestion or production access. No push or live data change.
+
+Additional RS cutover check: independently entered future RS classifications
+now accept reasoned, event/stage-scoped penalty corrections in the same v2
+review/History pipeline as timing; deactivation recalculates totals and
+invalidates finality. The linked-round picker offers only classifications
+with raw-timing provenance; review validates that source. Historical validated NR-to-RS mapping
+and synchronized corrections remain supported; an active stage penalty
+prevents cancelling its mapped NR stage without a separate applicability
+decision. The raw-timing intake and linked conversion are restricted to
+their validated source contract (currently 2026); no 2027 rules or provenance
+are inferred. Browser rehearsal uses a fictional independent 2027 RS
+classification and simulated transaction responses, not provider rules.
+The final bridge/browser-admin selection passed 9 tests. The 2027 RS desktop
+and narrow-screen browser journeys passed two guarded fictional publications,
+finality confirmation, an unchanged NR result and manual-link exclusion.
+The admin build and TypeScript check passed after this change.
+
+Follow-up local candidate: existing independent manual RS snapshots associated
+with an NR round now permit RS corrections, penalties and additions without
+claiming an ongoing timing link. NR timing corrections leave the RS snapshot
+unchanged; changed RS cells lose their obsolete copy attribution, with prior
+data retained in History. V2 can now create, remap and remove one-time snapshots
+from the NR round; mapped stage cancellation remains blocked until its mapping
+is removed. Copying fills blanks only and does not change independent RS reported
+totals, positions or penalties. A mapping or copy that would invalidate saved
+adjustment evidence is blocked. Ongoing links for manual RS results remain
+unsupported. The existing document schema and guarded publication/undo path
+are unchanged. Typecheck, admin build and 57 focused admin/RS tests passed.
+Fictional desktop and narrow browser runs confirmed copy, reviewed publication,
+independent correction and staged History undo; ordinary NR and RS browser
+smoke runs passed. Provider permissions and production data were not exercised.
+
+Subsequent local fix: a time correction on an independent manual RS result
+reanchors existing valid adjustment evidence to the reviewed after-state in
+the same guarded staged change. Pre-existing stale adjustment evidence blocks
+the correction rather than being silently reattached. This avoids orphaning a
+penalty when its crew's time is corrected. The focused 57-test suite and
+desktop/mobile fictional browser publication and History-undo paths passed.
+This fix did not introduce automatic synchronization or change scoring policy,
+production data or provider settings.
+
+Subsequent local candidate: an explicitly reviewed link lets standalone manual
+RS results from 2027 onward follow the NR master. It retains original manual
+source observations privately, propagates effective times in the same reviewed
+publication and History group, and keeps RS penalties, class and status separate.
+It never promotes an existing one-time snapshot. The manual link contract does
+not use the 2026 raw-intake or scoring contracts. Unlinking retains effective
+times and preserves prior source evidence in History; editing a linked manual
+roster or programme requires unlinking first. Existing finality, stage
+adjustment and tie guards still apply.
+The host, shared engine and frame require coordinated deployment (`v2-6` shell
+assets); retire old admin tabs before working with new linked records. A rollback
+to older code requires a compatible data snapshot. Typecheck, admin/public
+builds, 59 focused and public browser tests, and fictional desktop/mobile link,
+publish and undo checks passed. Independent RS and one-time snapshot browser
+checks passed. This candidate is not authorized for push, deployment or any
+production data changes; the browser fixture does not test Firestore rules.
+
+Subsequent local change: v2 can cancel an independent manual RS stage through
+the reviewed publication and History flow. Remaining event adjustments for
+multiple crews are preserved; a saved active or inactive adjustment on the
+removed stage blocks cancellation. A linked manual RS result can be unlinked
+after a mapped NR cancellation while keeping its remaining effective values;
+saved adjustments referring to the cancelled stage block detachment. History
+keeps the previous observations and source. No production data was changed.
+The host and generated frame must be deployed together; this remains a local
+candidate, not release authorization.
+The final admin frame is `admin.72f7b2f5.js`. Typecheck, build and 58 focused
+bridge/transport/scoring tests passed. Fictional desktop and narrow browser
+rehearsals published and undid an independent cancellation with two crews'
+event adjustments, and exercised linked correction, undo, cancellation and
+unlinking while an independent snapshot stayed unchanged. The browser fixture
+intercepts provider requests and does not verify Firestore rules.
+The normal-workflow audit still finds Classic-only corrections for existing
+classification car/crew/vehicle fields, NR and independent manual RS stage
+labels, and RS event round number, associated NR event and championship status. Linked manual RS records
+are protected against Classic editing and may need unlinking first. NR import,
+advanced season/site settings and identity review are focused host tools opened
+from v2 and returned to its review, not separate Classic navigation. Generic RS
+PDF/CSV import is unavailable; manual entry remains possible. Neutralized-stage
+timing and an undecided 2027 scoring policy remain unsupported, not assumed.
+
+Signed-in administrators open v2 by default. Supported
+changes can be reviewed and saved without leaving v2, using the existing atomic
+working/public/revision/History transaction. V2 can download working backups,
+discard staged changes, and stage undo for matching JSON after-images. An
+unconfirmed save blocks duplicate submission while leaving backup and History
+available. Existing NR calendar links can be edited without replacing the
+event or round. Add another NR round to the same event without copying results
+or entry coverage. NR and RS entry evidence is managed independently from the
+rally schedule. Existing unclassified NR rounds and RS events can start or
+resume a private worksheet directly from that schedule.
+
+Published-classification PDFs still use the existing protected rendering and
+revision checks. Backup restoration and first-time database initialization use
+the same guarded staged replacement and publication review. Existing document
+import, NR classification paste/CSV, advanced identity review and settings tools
+open inside the authenticated workspace and return changes to the common review,
+rather than opening a second admin session. NR classification import requires an
+explicit round selection and preserves the existing source-timing and linked-RS
+replacement guards.
+
+Local validation: the admin bundle built and type-checked; 37 import and
+working-bridge tests passed. Intercepted desktop and mobile browser runs checked
+private save, History/undo, failed discard recovery, existing 2027 calendar and
+classification editing, entry evidence after reopening, round-scoped CSV import,
+PDF download, protected restore staging/discard, and lost commit response without
+a duplicate write. The bootstrap test published once against an absent revision
+and opened the workspace. Classic fallback/authentication, the existing NR/RS
+worksheet handoffs and the manual RS admin/public browser suite also passed.
+These are synthetic browser tests, not Firebase emulator or rules verification.
+
+The host and generated admin frame must be deployed together. No data migration,
+provider or scoring changes, public styling changes, or live writes are part of
+this candidate. Classic admin is an explicit recovery fallback, not routine
+navigation. Exceptional timing/source workflows and a 2027 NR-to-RS raw-timing link are
+not cutover-certified. A fresh protected backup preceded local
+implementation; no push or live deployment was authorized for this candidate.
 
 ## Public initial loading handoff (authorized code release)
 
@@ -64,6 +295,16 @@ backup passed its checksum verification and two independently captured inventori
 matched; no data was changed. That backup excludes Auth, stored objects and provider
 configuration and is not a complete provider recovery package. Actual deployment
 results are recorded separately after completion.
+
+The authorized push produced commit `552139948ae85a1a633f1f7bd3cc7d4a5097d579`.
+At the subsequent check, Pages build `1425199398` for that exact SHA remained
+`building`, with no new Actions run and the canonical shell still serving `v2-4`.
+GitHub Status reported a critical Actions/Webhooks incident beginning before the
+push, including workflows delayed or failing to start. Deployment and live
+lifecycle verification are therefore pending, not successful. Do not retry the
+push or request another build blindly; inspect this queued build, then verify the
+exact deployed SHA, five shells and actual cold-load transition after recovery.
+This post-push observation is local and is not a second authorized deployment.
 
 ## Public cold-load and Classic link (authorized code release)
 

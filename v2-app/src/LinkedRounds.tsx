@@ -6,6 +6,35 @@ import { EventEditor, ProgrammeSettings, RosterReviews } from './Setup';
 import { RallyDocuments } from './Recovery';
 import { competition, competitionLabel } from './competition';
 
+function SnapshotForm({ ctx, master, target }: { ctx: AppContext; master: Programme; target: Programme }) {
+  const active = master.runs.filter(run => run.included && !run.retired && run.status === 'run');
+  return <form className="stack" onSubmit={event => {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    void ctx.propose({ type: 'rs.snapshot.update', masterProgrammeId: master.id, targetProgrammeId: target.id,
+      runs: target.runs.flatMap(run => {
+        const masterRunId = fieldText(form, run.id);
+        return masterRunId ? [{ targetRunId: run.id, masterRunId }] : [];
+      }),
+      copyBlanks: form.has('copyBlanks'), confirmIndependent: form.has('confirmIndependent'),
+      reason: fieldText(form, 'reason').trim()
+    });
+  }}>
+    <p>Map only shared stages. Removing or changing a mapping keeps the RS time, but removes its old copy attribution.
+      New copies fill blanks for matching cars and crew only. Existing times, totals, positions and penalties stay as entered.
+      Later NR corrections will not update this snapshot.</p>
+    <div className="form-grid">{target.runs.map(run => <Field key={run.id} label={`Snapshot source for RS ${run.label}`}>
+      {id => <select id={id} name={run.id} defaultValue={active.find(source =>
+        source.label === target.nrSnapshot?.stages[run.id])?.id || ''}>
+        <option value="">Not mapped</option>{active.map(source => <option key={source.id} value={source.id}>{source.label}</option>)}
+      </select>}</Field>)}</div>
+    <label className="check"><input type="checkbox" name="copyBlanks" /> Copy matching NR values into blank RS times now.</label>
+    <label className="check"><input type="checkbox" name="confirmIndependent" required /> I reviewed the mapping and want RS timing to stay independent.</label>
+    <Field label="Reason for snapshot change">{id => <input id={id} name="reason" required maxLength={150} />}</Field>
+    <Button disabled={ctx.busy}>Review independent snapshot</Button>
+  </form>;
+}
+
 function LinkForm({ ctx, master, target }: { ctx: AppContext; master: Programme; target: Programme }) {
   const [runs, setRuns] = useState<Record<string, string>>({});
   const [entries, setEntries] = useState<Record<string, string>>({});
@@ -104,7 +133,7 @@ function LinkedEditor({ ctx, master, target }: { ctx: AppContext; master: Progra
     <Notice>Stage-time corrections and cancellations on this NR master update its linked RS timing.
       RS scoring, classes, status and penalties remain separate.</Notice>
     <p>{link.runs.length} reviewed stage mappings · {link.entries.length} reviewed crew mappings.</p>
-    <details><summary>Add an NR entrant to this RS round</summary>
+    {!target.manualTimingLinked && <details><summary>Add an NR entrant to this RS round</summary>
       <p>Choose the RS class and status. The NR stage times become effective; original RS observations remain
         unchanged. The new entry starts with no penalty; add any applicable adjustment separately.</p>
       <form className="form-grid" onSubmit={addEntry}>
@@ -120,8 +149,8 @@ function LinkedEditor({ ctx, master, target }: { ctx: AppContext; master: Progra
         <div className="wide"><Button disabled={ctx.busy || !availableEntries.length || !crewReason.trim()}>
           Review RS entrant</Button></div>
       </form>
-    </details>
-    <details><summary>Map an additional NR stage</summary>
+    </details>}
+    {!target.manualTimingLinked && <details><summary>Map an additional NR stage</summary>
       <p>The NR times become effective for the RS classification. Original RS observations are retained;
         review the recalculated results and confirm finality again.</p>
       <form className="form-grid" onSubmit={addRun}>
@@ -133,7 +162,9 @@ function LinkedEditor({ ctx, master, target }: { ctx: AppContext; master: Progra
         <div className="wide"><Button disabled={ctx.busy || !availableRuns.some(run =>
           run.included && !run.retired && run.status === 'run') || !stageReason.trim()}>Review stage mapping</Button></div>
       </form>
-    </details>
+    </details>}
+    {target.manualTimingLinked && <p>To change the linked stage or crew list, unlink first,
+      make the independent RS changes, then review a new link.</p>}
     <details><summary>RS status, class drafts and time adjustments</summary>
       <Field label="RS entrant to adjust">{id => <select id={id} value={entryId} onChange={event => setEntryId(event.target.value)}>
         <option value="">Select an entrant</option>{targetEntries.map(entry => <option key={entry.id} value={entry.id}>
@@ -145,9 +176,11 @@ function LinkedEditor({ ctx, master, target }: { ctx: AppContext; master: Progra
     </details>
     <SimplePointsPreview ctx={linkedContext} programme={target} />
     <details><summary>Unlink this RS round</summary>
-      <p>Keep the currently displayed RS stage times as independent values. Original RS observations remain
-        recorded, but previous independent corrections are not restored. Finality needs confirmation again.
-        Unlinking after a mapped stage cancellation is not yet supported.</p>
+      <p>Keep the currently displayed RS stage times as independent values. The previous link and its original
+        observations are retained in the protected working source archive and backups, as well as History.
+        A new link records a new reviewed baseline; it does not replace the earlier source archive.
+        Previous independent corrections are not restored. Finality needs confirmation again.
+        Adjustment evidence for a cancelled stage must be reviewed before unlinking.</p>
       <label className="check"><input type="checkbox" checked={confirmUnlink}
         onChange={event => setConfirmUnlink(event.target.checked)} /> I reviewed and want to keep the current RS times.</label>
       <Field label="Reason for unlinking">{id => <input id={id} maxLength={150}
@@ -219,18 +252,28 @@ function LinkedEditor({ ctx, master, target }: { ctx: AppContext; master: Progra
 
 export default function LinkedRounds({ ctx }: { ctx: AppContext }) {
   const [targetId, setTargetId] = useState('');
+  const [snapshotId, setSnapshotId] = useState('');
   const master = ctx.programme, season = ctx.season;
   if (!master || !season || master.linkedTiming || competition(season.league) !== 'NR') return null;
   const linked = ctx.snapshot.state.programmes.filter(item => item.linkedTiming?.masterProgrammeId === master.id);
   const candidates = ctx.snapshot.state.programmes.filter(item => !item.linkedTiming && item.id !== master.id &&
+    (!ctx.integrated || item.sourceEvidence?.hasRawTimingSource === true ||
+      Number(season.year) >= 2027 && item.nrSnapshot?.roundId === null) &&
     item.seasonId !== master.seasonId && season.year &&
     ctx.snapshot.state.seasons.find(other => other.id === item.seasonId)?.year === season.year &&
     competition(ctx.snapshot.state.seasons.find(other => other.id === item.seasonId)?.league || '') === 'RS');
   const target = candidates.find(item => item.id === targetId);
+  const snapshots = ctx.integrated ? ctx.snapshot.state.programmes.filter(item =>
+    item.seasonId === `season:rs:${season.year}` && item.nrSnapshot &&
+    (!item.nrSnapshot.roundId || item.nrSnapshot.roundId === master.sourceEvidence?.sourceId)) : [];
+  const snapshot = snapshots.find(item => item.id === snapshotId);
   return <div className="stack">
     {linked.map(item => <LinkedEditor key={item.id} ctx={ctx} master={master} target={item} />)}
     <Card title="Link an RS round to this NR master">
       <p>Only choose this when both rounds use the same physical stage runs. Each RS scoring policy remains independent.</p>
+      {ctx.integrated && <p className="muted">The NR round becomes the editable timing master. For a manual RS
+        classification from 2027 onward, review the ongoing link explicitly; one-time snapshots stay independent.
+        Remove any existing snapshot association before linking.</p>}
       <Field label="RS round to link">{id => <select id={id} value={targetId} onChange={event => setTargetId(event.target.value)}>
         <option value="">Select an RS round</option>{candidates.map(item => {
           const other = ctx.snapshot.state.seasons.find(value => value.id === item.seasonId);
@@ -239,5 +282,11 @@ export default function LinkedRounds({ ctx }: { ctx: AppContext }) {
         })}</select>}</Field>
       {target && <LinkForm key={target.id} ctx={ctx} master={master} target={target} />}
     </Card>
+    {snapshots.length > 0 && <Card title="One-time copy to a manual RS result">
+      <Field label="Manual RS result">{id => <select id={id} value={snapshotId} onChange={event => setSnapshotId(event.target.value)}>
+        <option value="">Select an RS result</option>{snapshots.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+      </select>}</Field>
+      {snapshot && <SnapshotForm key={`${master.id}:${snapshot.id}:${ctx.snapshot.revision}`} ctx={ctx} master={master} target={snapshot} />}
+    </Card>}
   </div>;
 }

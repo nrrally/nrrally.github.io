@@ -13,6 +13,41 @@ No code task by itself permits a live export, direct write, push or deployment.
 
 ## V2 interface and data compatibility
 
+### Isolated structural-correction repair
+
+The separately prepared, undeployed repair uses host/frame contract
+`nrrally-v2-host-31`. Explicit manual detach appends the full preceding linked
+result to private preparation `manualSourceArchive`, with a SHA-256 digest,
+reason, actor, time and operation ID. Its original observations remain in
+current working backups after independent edits and relinking, not only older
+History. Relinking establishes a distinct reviewed baseline; it never replaces
+the archive. Ordinary edits cannot modify that archive. Reviewed exact History
+undo and full backup restoration remain the existing recovery routes.
+
+Independent RS stage/crew addition and manual relinking reanchor already valid
+event and retained-stage adjustments before parity checks. A decision on a
+removed/cancelled stage still needs explicit review; it is not transferred to
+another stage or discarded. This does not implement general crew/stage removal.
+
+Deploy a compatible shared engine, AI helper, host and generated frame together,
+with the compatible public readers. An old raw-timing reader compares retained
+source car keys directly to effective entry car keys and cannot interpret
+`timingKeys`; the current reader uses the explicit source/effective mapping.
+Do not strip that provenance or rewrite historical scoring to fit the old
+reader. Omitting raw provenance is not equivalent: the classification loses
+its calculated class order and changes the finality digest. The candidate holds
+source-backed RS car-number and RS stage-label corrections before staging and
+rejects incompatible records in publication review and the final write builder.
+Manual classifications are not held. A whole-season public rebuild means an
+already-existing held record must be reconciled before another public publish;
+private-only saves remain separate. The protected pre-release backup contained
+no source-car mismatches. Retire old editor tabs: no provider-side
+minimum-version barrier is introduced.
+
+The repair was adopted into a separate release candidate without modifying the
+preview worktree. It has not been deployed. The isolated emulator rehearsal covers provisional linked results;
+already-final classifications retain the established renewed-finality gate.
+
 The v2 public root and the authenticated **Open v2** frame use the existing
 Firestore documents, admin sign-in and atomic **Review & publish** flow; there is
 no new production server or provider ruleset. `legacy.html` retains the classic
@@ -20,6 +55,67 @@ public renderer as an unadvertised fallback and comparison tool, not an
 independent data rollback. The current release ledger
 is authoritative for deployment state; older candidate records below are
 historical context.
+
+With the in-place v2 review, use **Review & publish** to download a protected
+working backup or load recent attributed History. If a save response is lost,
+the open workspace blocks retry and discard. Keep the backup private and
+reconcile the expected changes against History and the working revision before
+reopening or attempting another save. **Restore a protected working backup**
+stages full recovery through the existing guarded parser and replacement checks;
+inspect the resulting changes before publishing. On an empty authorized database,
+the v2 first-time setup uses this same review. Provider configuration and initial
+administrator access must still be established outside the site. Deploy the
+host script and generated admin frame together; mismatched bridge contracts are rejected.
+Manual later-season RS classifications support reviewed time and penalty changes
+without copying 2026 scoring rules. A penalty adjustment invalidates a prior
+finality confirmation and keeps the original manual-entry source independent.
+The raw-timing link remains a separate validated contract. From 2027 onward an
+explicit review can create an ongoing NR-master link for a standalone manual RS
+classification, without relabeling it as raw timing or applying 2026 eligibility.
+The private `manualTimingLink` requires compatible host, shared engine and frame
+before publication. NR corrections and affected RS classifications are reviewed,
+published and undone together. Do not roll back to code that does not understand
+that field while leaving linked working documents in place; use a compatible
+reviewed data snapshot as well as compatible code if a paired rollback is needed.
+Existing manual results with a one-time NR copy remain independent snapshots.
+V2 retains their mappings, clears per-cell copy provenance when that RS value
+is corrected, and blocks cancellation of a mapped NR stage until the association
+is reviewed. Create, remap or clear the snapshot from the NR round in v2.
+Changes that would invalidate saved adjustment evidence are blocked. Remapping
+retains existing RS times; History and protected backups recover earlier
+mappings and attribution. Existing snapshots are not migrated to ongoing links.
+Cancelling an independent manual RS stage recalculates the remaining result;
+History retains the removed observations. Existing event adjustments are
+reanchored without changing their decisions, including when several crews have
+adjustments. A saved adjustment on the removed stage blocks cancellation,
+including an inactive one. A linked manual result can be detached after an NR
+cancellation if no saved adjustment refers to a cancelled stage; its previous
+link and source are retained in History. Do not remove adjustment evidence to
+force an operation; review the History and restore an appropriate prior version.
+The local candidate's supported saved-entry and stage-label correction uses the same
+revision-checked publication and exact-after-image History undo. It preserves
+linked and raw timing sources, saved adjustments and class drafts; previously
+final results require renewed confirmation. Reconcile stale evidence instead
+of deleting it. An ongoing manual link still requires a separate detach decision
+to restructure its roster or programme.
+Its RS calendar settings retain private championship evidence in working data.
+The correction helper, shared engine, host contract (`nrrally-v2-host-31`),
+frame and public bundle must ship with the matching `v2-8` shells. Retire
+old admin tabs first. The host/frame contract rejects a mixed-version pair,
+but cannot identify an old host and old frame that still agree with each other.
+Revision and document preconditions reject a stale snapshot when the underlying
+records have changed; they do not upgrade an old tab or prevent an old client
+from refreshing and attempting a later edit. Earlier RS validators reject the
+new fields; earlier NR timing validation expects original car and stage keys.
+Old readers can therefore reject corrected records, while other old operations
+have not been proven to preserve the new associations. Do not rely on rejection
+as a compatibility barrier. the public projection strips manual-link keys, but retains raw-timing keys and
+reviewed-copy `mappedNrStage`. The candidate holds known incompatible RS
+source-key corrections; this does not protect against a matching old editor
+that refreshes and writes or certify every older reader and data shape.
+Do not roll back code alone: keep a compatible reader/editor or use a separately
+authorized reviewed atomic restore of compatible working/public before-images,
+revision and attributed History. No data migration has run for this candidate.
 
 The initial loader's v2 visibility gate is inline in `index.html`; its completion
 lifecycle is in `PublishedPublic.tsx` and the generated public bundle. Restore

@@ -451,6 +451,10 @@
     aggregate: { type: ['string', 'null'], maxLength: 40 }, adjustments: prepList(adjustment, 1000) });
   var archivedAdjustment = obj({ record: adjustmentRecord, reason: { type: 'string', maxLength: 150 },
     actor: { type: 'string', maxLength: 300 }, at: { type: 'string', maxLength: 100 }, operationId: prepId });
+  var retainedManualSource = obj({ year: num(false, true), resultId: ID,
+    snapshot: { type: 'string', maxLength: 1000000 }, digest: { type: 'string', pattern: '^[a-f0-9]{64}$' },
+    reason: { type: 'string', maxLength: 150 }, actor: { type: 'string', maxLength: 300 },
+    at: { type: 'string', maxLength: 100 }, operationId: prepId });
   var simpleScale = prepList({ type: 'string', maxLength: 40 }, 500);
   var simpleProfile = obj({ id: prepId, seasonId: prepId, name: prepText, kind: enumeration(['simple-v1']),
     classScale: simpleScale, overallScale: simpleScale,
@@ -462,6 +466,7 @@
     vehicles: prepList(obj({ id: prepId, name: prepText, notes: { type: 'string', maxLength: 2000 } }), 10000),
     entries: prepList(prepEntry, 10000), worksheets: prepList(prepWorksheet, 1000),
     adjustments: prepList(adjustmentRecord, 10000), adjustmentArchive: prepList(archivedAdjustment, 10000),
+    manualSourceArchive: prepList(retainedManualSource, 1000),
     simpleProfiles: prepList(simpleProfile, 1000), classAssignments: prepList(classAssignment, 10000) },
     ['version', 'events', 'programmes', 'entries']);
 
@@ -621,6 +626,23 @@
       text(item.actor, 'Archived adjustment actor', true);
       text(item.at, 'Archived adjustment time', true);
     });
+    var retainedIds = Object.create(null);
+    (doc.manualSourceArchive || []).forEach(function (item) {
+      text(item.reason, 'Retained manual source decision', true);
+      text(item.actor, 'Retained manual source actor', true);
+      if (item.year < 2027 || item.year > 9999 || !Number.isFinite(Date.parse(item.at)))
+        error('A retained manual source has an invalid season or time.');
+      if (retainedIds[item.operationId]) error('A retained manual source operation is duplicated.');
+      retainedIds[item.operationId] = true;
+      try {
+        var retained = JSON.parse(item.snapshot), link = retained.manualTimingLink;
+        if (retained.id !== item.resultId || retained.source.manualEntry !== true || !link ||
+          link.version !== 1 || !Array.isArray(link.sourceStages) || !Array.isArray(link.sourceEntries) ||
+          link.sourceEntries.some(function (row) { return !Array.isArray(row.times) ||
+            row.times.length !== link.sourceStages.length; }) || E.sha256Text(item.snapshot) !== item.digest)
+          error('A retained manual source has invalid observations or integrity.');
+      } catch (err) { error('A retained manual source snapshot is invalid.'); }
+    });
     doc.entries.forEach(function (entry) {
       if (!/^entry-/.test(entry.id)) error('A private crew has an invalid ID namespace.');
       if (entries[entry.id]) error('A private crew ID is duplicated.');
@@ -694,9 +716,7 @@
       var row = rows[0], display = displayRows[0];
       var enteredClass = String(mode === 'rs' && (year > 2026 || season.rallyesport.simpleScoring) ?
         row.scoredClass || display['class'] || '' : display.cls || display['class'] || '');
-      var fingerprint = E.sha256Text(JSON.stringify([year, mode, assignment.resultId, String(row.car),
-        row.driver || '', row.codriver || '', row['class'] || '', row.scoredClass || '',
-        enteredClass, row.vehicle || '']));
+      var fingerprint = classificationClassFingerprint(year, mode, assignment.resultId, row, enteredClass);
       if (fingerprint !== assignment.sourceFingerprint)
         throw new Error('A class draft has changed or ambiguous source details. Review it again.');
       if (row.scoredClass !== assignment.className) changed = true;
@@ -704,6 +724,113 @@
     });
     prep.classAssignments = prep.classAssignments.filter(function (item) { return item.year !== year || item.mode !== mode; });
     return changed;
+  }
+  function classificationClassFingerprint(year, mode, resultId, row, enteredClass) {
+    return E.sha256Text(JSON.stringify([year, mode, resultId, String(row.car),
+      row.driver || '', row.codriver || '', row['class'] || '', row.scoredClass || '',
+      enteredClass, row.vehicle || '']));
+  }
+  function retainWorkingManualSource(docs, spec) {
+    if (!spec || Object.keys(spec).sort().join(',') !== 'actor,at,operationId,reason,resultId,year')
+      throw new Error('Review the exact manual source retention decision.');
+    var result = (((docs[seasonPath(spec.year)] || {}).rallyesport || {}).results || [])
+      .filter(function (item) { return item.id === spec.resultId; });
+    if (spec.year < 2027 || result.length !== 1 || !result[0].manualTimingLink)
+      throw new Error('Choose an existing linked manual classification to retain.');
+    var prep = clone(docs[PREPARATION_PATH] || { version: 1, events: [], programmes: [], entries: [] });
+    var snapshot = JSON.stringify(result[0]);
+    prep.manualSourceArchive = (prep.manualSourceArchive || []).concat([{
+      year: spec.year, resultId: spec.resultId, snapshot: snapshot, digest: E.sha256Text(snapshot),
+      actor: spec.actor, at: spec.at, operationId: spec.operationId, reason: spec.reason
+    }]);
+    var errors = validatePreparation(prep, docs);
+    if (errors.length) throw new Error(errors.join('\n'));
+    return prep;
+  }
+  function classificationAdjustmentAnchor(raw, mode, row) {
+    var nr = mode === 'nr', provenance = nr ? raw.timingSource : raw.timingCalculation || raw.manualTimingLink;
+    var sourceStages = provenance && (nr ? provenance.stages : provenance.sourceStages) || raw.stages;
+    var sourceEntries = provenance && (nr ? provenance.entries : provenance.sourceEntries) || raw.entries;
+    var car = String(row.car), sourceCar = E.timingKey(raw, 'cars', car, true);
+    var originals = sourceEntries.filter(function (item) { return String(item.car) === sourceCar; });
+    var additions = (provenance && provenance.addedEntries || []).filter(function (item) { return item.car === sourceCar; });
+    if (originals.length + additions.length !== 1) throw new Error('The original adjustment crew is missing or ambiguous.');
+    var original = originals[0], added = additions[0];
+    var extra = !nr && provenance && provenance.addedStageObservations;
+    var extraStages = extra ? extra.map(function (stage) {
+      return { stageId: stage.stageId, observation: stage.values.find(function (value) { return value.car === sourceCar; }) || null };
+    }) : null;
+    var evidence = original ? { stages: sourceStages, car: String(original.car),
+      status: original.status || 'classified', className: original['class'] || '', times: original.times,
+      penalty: (nr ? original.pen : original.penalty) == null ? null : nr ? original.pen : original.penalty } :
+      nr ? { origin: 'reviewed-nr-crew', entry: added } :
+        added.stages ? { origin: 'independent-rs-crew', entry: added } :
+          { origin: 'reviewed-linked-crew', car: added.car, nrCar: added.nrCar };
+    if (extraStages) evidence.extraStages = extraStages;
+    var programme = provenance && (provenance.programmeStages || (nr ? provenance.stages : provenance.sourceStages)) || raw.stages;
+    return { car: car, driver: String(row.driver || ''), codriver: String(row.codriver || ''),
+      stages: nr ? E.effectiveTimingStages(raw, programme) : programme.map(function (stage) { return stage.id; }),
+      sourceFingerprint: E.sha256Text(JSON.stringify(evidence)),
+      aggregate: (nr ? row.pen : row.penalty) == null ? null : nr ? row.pen : row.penalty };
+  }
+  function rebindClassificationEvidence(before, after, spec, effects) {
+    var prep = after[PREPARATION_PATH], path = seasonPath(spec.year), models = [];
+    function model(docs, index) {
+      if (models[index]) return models[index];
+      var season = docs[path], people = docs['data/people.json'], rounds = {};
+      (season.rounds || []).filter(function (round) { return round.results; }).forEach(function (round) {
+        rounds[round.id] = projectPublic(docs[roundPath(spec.year, round.id)]);
+      });
+      return (models[index] = E.buildSeason({ season: projectPublic(season, people), rounds: rounds,
+        people: people, publicProjection: true }));
+    }
+    function classAnchor(docs, index, mode, resultId, row) {
+      var view = model(docs, index);
+      var result = (mode === 'nr' ? view.rounds : view.rallyesport.results).find(function (item) { return item.id === resultId; });
+      var displayed = result && result.entries.find(function (item) { return String(item.car) === String(row.car); });
+      if (!displayed) throw new Error('The saved class draft no longer identifies a classification crew.');
+      var cls = mode === 'rs' && (spec.year > 2026 || docs[path].rallyesport.simpleScoring) ?
+        row.scoredClass || displayed['class'] : displayed.cls || displayed['class'];
+      return classificationClassFingerprint(spec.year, mode, resultId, row, String(cls || ''));
+    }
+    effects.forEach(function (effect) {
+      var id = effect.old.id, mode = effect.mode;
+      function applies(record) { return record.year === spec.year && record.mode === mode && record.resultId === id; }
+      function row(result, car) {
+        var matches = result.entries.filter(function (item) { return String(item.car) === car; });
+        if (matches.length !== 1) throw new Error('Saved classification evidence no longer identifies exactly one crew.');
+        return matches[0];
+      }
+      (prep.adjustments || []).filter(function (record) {
+        return applies(record) && (!effect.beforeCar || record.car === effect.beforeCar);
+      }).forEach(function (record) {
+        var oldCar = record.car, newCar = oldCar === effect.beforeCar ? effect.afterCar : oldCar;
+        var oldAnchor = classificationAdjustmentAnchor(effect.old, mode, row(effect.old, oldCar));
+        var nextAnchor = classificationAdjustmentAnchor(effect.updated, mode, row(effect.updated, newCar));
+        if (canonical(oldAnchor) === canonical(nextAnchor)) return;
+        if (Object.keys(oldAnchor).some(function (key) { return canonical(record[key]) !== canonical(oldAnchor[key]); }))
+          throw new Error('A saved adjustment no longer matches its crew or observations. Reconcile it before correcting this classification.');
+        if (newCar !== oldCar && prep.adjustments.some(function (item) { return applies(item) && item.car === newCar; }))
+          throw new Error('A separate adjustment already uses the corrected car number.');
+        Object.assign(record, nextAnchor);
+        if (mode === 'nr' && spec.change.kind === 'stage') record.adjustments.forEach(function (adjustment) {
+          if (adjustment.stageKey === spec.change.id) adjustment.stageKey = spec.change.label.trim();
+        });
+      });
+      (prep.classAssignments || []).filter(function (record) {
+        return applies(record) && record.car === effect.beforeCar;
+      }).forEach(function (record) {
+        var old = row(effect.old, record.car), next = row(effect.updated, effect.afterCar);
+        if (canonical(old) === canonical(next)) return;
+        if (record.sourceFingerprint !== classAnchor(before, 0, mode, id, old))
+          throw new Error('A saved class draft no longer matches its crew. Review it before correcting this classification.');
+        if (record.car !== effect.afterCar && prep.classAssignments.some(function (item) {
+          return applies(item) && item.car === effect.afterCar;
+        })) throw new Error('A separate class draft already uses the corrected car number.');
+        record.car = effect.afterCar;
+        record.sourceFingerprint = classAnchor(after, 1, mode, id, next);
+      });
+    });
   }
   function applyPreparationClasses(docs, seasonId) {
     var match = typeof seasonId === 'string' && /^season:(nr|rs):(\d{4})$/.exec(seasonId);
@@ -805,13 +932,32 @@
     if (shapeErrors.length) throw new Error('The prepared worksheet is too large or invalid: ' + shapeErrors.join(' '));
     return sheet;
   }
+  function nextWorkingNrRoundId(rounds) {
+    var max = 0;
+    rounds.forEach(function (round) {
+      var digits = String(round.id).replace(/\D/g, ''), number = Number(digits);
+      if (digits && (!Number.isSafeInteger(number) || number >= 1000000))
+        throw new Error('The existing round IDs need review before adding another round.');
+      if (number > max) max = number;
+    });
+    return 'R' + (max + 1);
+  }
   function updateWorkingCalendarEvent(docs, seasonId, eventId, patch) {
     var match = /^season:(nr|rs):(\d{4})$/.exec(seasonId || '');
+    var linkFields = ['results', 'entryList', 'srs', 'noticeboard', 'spectatorGuide'];
     if (!match || +match[2] < 2026 || typeof eventId !== 'string' || !eventId ||
         !patch || typeof patch !== 'object' || Array.isArray(patch) ||
-        Object.keys(patch).sort().join(',') !== 'dates,name,venue')
+        (Object.keys(patch).sort().join(',') !== 'dates,name,venue' &&
+         (match[1] !== 'nr' || Object.keys(patch).sort().join(',') !== 'dates,links,name,venue') &&
+         Object.keys(patch).join(',') !== 'entryEvidence' &&
+         (match[1] !== 'rs' || Object.keys(patch).join(',') !== 'rsSettings') &&
+         (match[1] !== 'nr' || Object.keys(patch).join(',') !== 'addRound')))
       throw new Error('Choose an existing rally and review its calendar details.');
-    Object.keys(patch).forEach(function (field) {
+    var entryEdit = Object.prototype.hasOwnProperty.call(patch, 'entryEvidence');
+    var roundEdit = Object.prototype.hasOwnProperty.call(patch, 'addRound');
+    var rsEdit = Object.prototype.hasOwnProperty.call(patch, 'rsSettings');
+    var calendarFields = entryEdit || roundEdit || rsEdit ? [] : ['name', 'dates', 'venue'];
+    calendarFields.forEach(function (field) {
       if (typeof patch[field] !== 'string' || patch[field].length > 200 ||
           /[\u0000-\u001f\u007f]/.test(patch[field]) || field === 'name' && !patch[field].trim())
         throw new Error('Enter a rally name and valid calendar details.');
@@ -822,7 +968,55 @@
     var matches = Array.isArray(events) ? events.filter(function (event) { return event.id === eventId; }) : [];
     if (matches.length !== 1) throw new Error('The working rally is missing or ambiguous.');
     var changed = false;
-    Object.keys(patch).forEach(function (field) {
+    if (rsEdit) {
+      var settings = patch.rsSettings;
+      if (!settings || typeof settings !== 'object' || Array.isArray(settings) ||
+          Object.keys(settings).sort().join(',') !== 'championshipEvidence,countsForChampionship,nrEventId,roundNumber' ||
+          settings.roundNumber !== null && (!Number.isSafeInteger(settings.roundNumber) || settings.roundNumber < 1) ||
+          settings.nrEventId !== null && (typeof settings.nrEventId !== 'string' ||
+            !(season.events || []).some(function (event) { return event.id === settings.nrEventId; })) ||
+          settings.countsForChampionship !== null && typeof settings.countsForChampionship !== 'boolean' ||
+          typeof settings.championshipEvidence !== 'string' || settings.championshipEvidence.length > 1000 ||
+          /[\u0000-\u001f\u007f]/.test(settings.championshipEvidence))
+        throw new Error('Review the RS round, NR event association and championship status.');
+      ['roundNumber', 'nrEventId', 'countsForChampionship', 'championshipEvidence'].forEach(function (field) {
+        var value = field === 'championshipEvidence' ? settings[field].trim() : settings[field];
+        var previous = matches[0][field];
+        if (field === 'championshipEvidence') previous = previous || '';
+        else if (previous == null || previous === '') previous = null;
+        if (value === previous) return;
+        if (value === null || field === 'championshipEvidence' && value === '') delete matches[0][field];
+        else matches[0][field] = value;
+        changed = true;
+      });
+    }
+    if (roundEdit) {
+      var round = patch.addRound;
+      if (!round || typeof round !== 'object' || Object.keys(round).sort().join(',') !== 'date,day' ||
+          typeof round.day !== 'string' || round.day.length > 200 || /[\u0000-\u001f\u007f]/.test(round.day) ||
+          typeof round.date !== 'string' || round.date && (!/^\d{4}-\d{2}-\d{2}$/.test(round.date) ||
+            !Number.isFinite(Date.parse(round.date)) || new Date(round.date).toISOString().slice(0, 10) !== round.date))
+        throw new Error('Enter a valid round date and a day label, or leave them blank.');
+      season.rounds.push({ id: nextWorkingNrRoundId(season.rounds), eventId: eventId,
+        day: round.day.trim(), date: round.date, results: false });
+      changed = true;
+    }
+    if (entryEdit) {
+      var owner = match[1] === 'nr' ? season : season.rallyesport;
+      var list = patch.entryEvidence;
+      if (list !== null && (!list || typeof list !== 'object' || Array.isArray(list) || list.eventId !== eventId))
+        throw new Error('Review entry evidence for the selected rally only.');
+      var previousLists = owner.entryLists || [];
+      var existingIndex = previousLists.findIndex(function (entry) { return entry.eventId === eventId; });
+      if (existingIndex < 0 && list !== null) {
+        owner.entryLists = previousLists.concat([clone(list)]); changed = true;
+      } else if (existingIndex >= 0 && JSON.stringify(previousLists[existingIndex]) !== JSON.stringify(list)) {
+        if (list === null) previousLists.splice(existingIndex, 1);
+        else previousLists[existingIndex] = clone(list);
+        changed = true;
+      }
+    }
+    calendarFields.forEach(function (field) {
       var previous = matches[0][field] == null ? '' : matches[0][field];
       if (patch[field] === previous) return;
       var value = patch[field].trim();
@@ -831,11 +1025,207 @@
         changed = true;
       }
     });
-    if (!changed) throw new Error('No calendar changes were made.');
+    if (patch.links !== undefined) {
+      if (!patch.links || typeof patch.links !== 'object' || Array.isArray(patch.links) ||
+          Object.keys(patch.links).some(function (key) { return linkFields.indexOf(key) < 0; }))
+        throw new Error('Choose a supported rally link.');
+      Object.keys(patch.links).forEach(function (key) {
+        var input = patch.links[key], previous = (matches[0].links || {})[key] || '';
+        if (typeof input !== 'string' || input.length > 2000 || /[\u0000-\u001f\u007f]/.test(input))
+          throw new Error('Enter a valid rally link.');
+        var value = input.trim();
+        if (value === previous) return;
+        if (value) {
+          try {
+            var url = new URL(value);
+            if (url.protocol !== 'https:' || url.username || url.password) throw new Error('Invalid URL');
+          } catch (e) { throw new Error('Rally links must be HTTPS URLs without credentials.'); }
+          matches[0].links = matches[0].links || {};
+          matches[0].links[key] = value;
+        } else if (matches[0].links) delete matches[0].links[key];
+        changed = true;
+      });
+    }
+    if (!changed) throw new Error(entryEdit ? 'No entry evidence changes were made.' : 'No calendar changes were made.');
     carryCalendarReview(season, wasCurrent);
     var errors = validateDocuments(documents).filter(function (issue) { return issue.level === 'error'; });
     if (errors.length) throw new Error(errors.map(function (issue) { return issue.path + ': ' + issue.msg; }).join('\n'));
     return { documents: documents, changedPaths: [path] };
+  }
+  function updateWorkingClassification(docs, spec) {
+    if (!spec || typeof spec !== 'object' || Array.isArray(spec) ||
+        Object.keys(spec).sort().join(',') !== 'change,mode,reason,resultId,year' ||
+        !Number.isInteger(spec.year) || spec.year < 2026 || !['nr', 'rs'].includes(spec.mode) ||
+        typeof spec.resultId !== 'string' || !spec.resultId ||
+        typeof spec.reason !== 'string' || !spec.reason.trim() || spec.reason.length > 150 ||
+        /[\u0000-\u001f\u007f]/.test(spec.reason))
+      throw new Error('Review the classification and record a reason for the correction.');
+    var documents = clone(docs), season = documents[seasonPath(spec.year)], people = documents['data/people.json'];
+    var path = spec.mode === 'nr' ? 'data/seasons/' + spec.year + '/rounds/' + spec.resultId + '.json' : seasonPath(spec.year);
+    var rs = season && season.rallyesport;
+    var result = spec.mode === 'nr' ? documents[path] : rs && (rs.results || []).find(function (item) { return item.id === spec.resultId; });
+    if (!result || !Array.isArray(result.entries) || !Array.isArray(result.stages) || !people || !Array.isArray(people.people))
+      throw new Error('The saved classification is missing or incomplete.');
+    var before = spec.mode === 'nr' ? docs[path] : docs[path].rallyesport.results.find(function (item) { return item.id === spec.resultId; });
+    var prep = documents[PREPARATION_PATH], change = spec.change, effects = [];
+    if (!change || typeof change !== 'object' || Array.isArray(change))
+      throw new Error('Choose a classification field to correct.');
+    function provisional(target) {
+      target.status = 'Provisional classification';
+      delete target.currentFinalityReview;
+      delete target.finalityReview;
+      delete target.classOrderReview;
+    }
+    function retained(target, mode) {
+      return mode === 'nr' ? target.timingSource : target.timingCalculation || target.manualTimingLink;
+    }
+    function crew(target, row, car, driverId, codriverId, vehicle, mode, keepRoles) {
+      var driver = people.people.find(function (person) { return person.id === driverId; });
+      var codriver = people.people.find(function (person) { return person.id === codriverId; });
+      if (!driver || codriverId && (!codriver || codriverId === driverId))
+        throw new Error('Choose distinct existing competitor profiles.');
+      var index = E.peopleIndex(people);
+      var currentDriver = row.identityReview && row.identityReview.driverId || index.resolve(row.driver).id;
+      var currentCodriver = row.identityReview && row.identityReview.codriverId || index.resolve(row.codriver).id;
+      var driverChanged = currentDriver !== driverId, codriverChanged = (currentCodriver || '') !== codriverId;
+      var rolesChanged = driverChanged || codriverChanged;
+      if (keepRoles && rolesChanged)
+        throw new Error('Correct the shared driver or co-driver on the NR master.');
+      var oldCar = String(row.car);
+      if (target.entries.some(function (item) { return item !== row && String(item.car) === car; }) ||
+        oldCar !== car && (target.extraStarts || []).some(function (item) { return String(item.car) === car; }))
+        throw new Error('The corrected car number is already in use.');
+      if (rolesChanged && mode === 'nr' && row.credit)
+        throw new Error('This crew has a separate scoring-credit decision. Review that credit before correcting its roles.');
+      if (mode === 'nr') {
+        if (driverChanged && index.resolve(driver.name).id !== driverId ||
+          codriverChanged && codriver && index.resolve(codriver.name).id !== codriverId)
+          throw new Error('NR needs unambiguous driver and co-driver names. Review duplicate profiles first.');
+      }
+      if (oldCar === car && !rolesChanged && (row.vehicle || '') === vehicle) return false;
+      if (mode === 'rs' && target.timingCalculation && oldCar !== car &&
+          E.timingKey(target, 'cars', oldCar, true) !== car)
+        throw new Error('This source-backed RS car-number correction is on hold: older public readers cannot safely read the corrected source key. The original source is unchanged.');
+      if (target.timingCalculation) E.upgradeRallyeSportTimingSource(target);
+      if (oldCar !== car && retained(target, mode)) {
+        var sourceCar = E.timingKey(target, 'cars', oldCar, true);
+        E.setTimingKey(target, 'cars', sourceCar, car, sourceCar);
+      }
+      if (oldCar !== car) row.car = car;
+      if (driverChanged) row.driver = driver.name;
+      if (codriverChanged) row.codriver = codriver ? codriver.name : '';
+      if ((row.vehicle || '') !== vehicle) row.vehicle = vehicle;
+      if (mode === 'rs' && rolesChanged)
+        row.identityReview = { driverId: driverId, codriverId: codriverId || null,
+          evidence: 'Selected competitor profiles during reviewed classification correction.' };
+      return true;
+    }
+    function recordEffect(mode, old, updated, beforeCar, afterCar) {
+      effects.push({ mode: mode, old: old, updated: updated, beforeCar: beforeCar, afterCar: afterCar });
+    }
+    var row, label, previousRoles;
+    if (change.kind === 'entry') {
+      if (Object.keys(change).sort().join(',') !== 'car,codriverId,driverId,kind,newCar,vehicle' ||
+          typeof change.car !== 'string' || typeof change.newCar !== 'string' || !/^[0-9]{1,8}$/.test(change.newCar) ||
+          typeof change.driverId !== 'string' || !change.driverId || typeof change.codriverId !== 'string' ||
+          typeof change.vehicle !== 'string' || change.vehicle.length > 200 || /[\u0000-\u001f\u007f]/.test(change.vehicle))
+        throw new Error('Choose the corrected car, driver, co-driver and vehicle.');
+      row = result.entries.find(function (entry) { return String(entry.car) === change.car; });
+      if (!row) throw new Error('Choose an existing car.');
+      previousRoles = [row.driver, row.codriver || ''];
+      var ownLink = result.manualTimingLink || result.timingCalculation && result.timingCalculation.linked;
+      if (!crew(result, row, change.newCar, change.driverId, change.codriverId, change.vehicle.trim(), spec.mode, !!ownLink))
+        throw new Error('No classification changes were made.');
+      if (ownLink) {
+        var ownMapping = ownLink.entries.find(function (mapping) { return mapping.rsCar === change.car; });
+        if (!ownMapping) throw new Error('The reviewed RS mapping no longer identifies this crew.');
+        ownMapping.rsCar = change.newCar;
+      }
+    } else if (change.kind === 'stage') {
+      if (Object.keys(change).sort().join(',') !== 'id,kind,label' || typeof change.id !== 'string' ||
+          typeof change.label !== 'string' || !change.label.trim() || change.label.trim().length > 40 ||
+          /[\u0000-\u001f\u007f]/.test(change.label)) throw new Error('Choose a stage and enter its corrected label.');
+      var stageIndex = spec.mode === 'nr' ? result.stages.indexOf(change.id) :
+        result.stages.findIndex(function (stage) { return stage.id === change.id; });
+      label = change.label.trim();
+      if (stageIndex < 0 || result.stages.some(function (stage, index) {
+        return index !== stageIndex && String(spec.mode === 'nr' ? stage : stage.label).toLowerCase() === label.toLowerCase();
+      })) throw new Error('Choose a stage and a distinct corrected label.');
+      if ((spec.mode === 'nr' ? result.stages[stageIndex] : result.stages[stageIndex].label) === label)
+        throw new Error('No classification changes were made.');
+      if (result.timingCalculation) E.upgradeRallyeSportTimingSource(result);
+      var source = retained(result, spec.mode);
+      if (source) {
+        var programme = source.programmeStages || (spec.mode === 'nr' ? source.stages : source.sourceStages);
+        var sourceKey = spec.mode === 'nr' ? E.timingKey(result, 'stages', change.id, true) : change.id;
+        var originalLabel = spec.mode === 'nr' ? sourceKey : programme.find(function (stage) { return stage.id === sourceKey; }).label;
+        if (spec.mode === 'rs' && result.timingCalculation && label !== originalLabel)
+          throw new Error('This source-backed RS stage-label correction is on hold: older public readers cannot safely read the corrected source label. The original source is unchanged.');
+        E.setTimingKey(result, 'stages', sourceKey, label, originalLabel);
+      }
+      if (spec.mode === 'nr') result.stages[stageIndex] = label;
+      else result.stages[stageIndex].label = label;
+    } else throw new Error('Choose a supported classification correction.');
+    provisional(result);
+    recordEffect(spec.mode, before, result, change.car, change.newCar);
+    if (spec.mode === 'nr') {
+      if (season.msa && Array.isArray(season.msa.confirmedRounds))
+        season.msa.confirmedRounds = season.msa.confirmedRounds.filter(function (id) { return id !== spec.resultId; });
+      (rs && rs.results || []).forEach(function (target, i) {
+        if (target.nrRoundId !== spec.resultId) return;
+        var link = target.manualTimingLink || target.timingCalculation && target.timingCalculation.linked;
+        var prior = docs[seasonPath(spec.year)].rallyesport.results[i];
+        if (change.kind === 'stage') {
+          if (!target.stages.some(function (stage) { return stage.nrStage === change.id; })) return;
+          target.stages.forEach(function (stage) { if (stage.nrStage === change.id) stage.nrStage = label; });
+          if (link) link.stages.forEach(function (mapping) { if (mapping.nrStage === change.id) mapping.nrStage = label; });
+          else target.entries.forEach(function (entry) {
+            (entry.timeEvidence || []).forEach(function (evidence) {
+              if (!evidence || (evidence.mappedNrStage || evidence.nrStage) !== change.id) return;
+              if (evidence.nrStage === label) delete evidence.mappedNrStage;
+              else evidence.mappedNrStage = label;
+            });
+          });
+          recordEffect('rs', prior, target);
+        } else {
+          var mapping = link && link.entries.find(function (item) { return item.nrCar === change.car; });
+          if (!mapping) return;
+          var linkedRow = target.entries.find(function (item) { return item.car === mapping.rsCar; });
+          if (!linkedRow) throw new Error('The reviewed RS mapping no longer identifies a crew.');
+          var changed = (row.driver !== previousRoles[0] || (row.codriver || '') !== previousRoles[1]) &&
+            crew(target, linkedRow, linkedRow.car, change.driverId, change.codriverId,
+            linkedRow.vehicle || '', 'rs');
+          if (mapping.nrCar === change.newCar && !changed) return;
+          mapping.nrCar = change.newCar;
+          recordEffect('rs', prior, target, linkedRow.car, linkedRow.car);
+        }
+        provisional(target);
+      });
+    }
+    if (prep) rebindClassificationEvidence(docs, documents, spec, effects);
+    var errors = validateDocuments(documents).filter(function (issue) { return issue.level === 'error'; });
+    if (errors.length) throw new Error(errors.map(function (issue) { return issue.path + ': ' + issue.msg; }).join('\n'));
+    var changedPaths = Object.keys(documents).filter(function (key) { return JSON.stringify(documents[key]) !== JSON.stringify(docs[key]); });
+    var review = effects.map(function (effect) {
+      function describe(target, car, after) {
+        if (change.kind === 'entry') {
+          var entry = target.entries.find(function (item) { return String(item.car) === car; });
+          var link = target.manualTimingLink || target.timingCalculation && target.timingCalculation.linked;
+          var mapping = link && link.entries.find(function (item) { return item.rsCar === car; });
+          return [car + ' · ' + entry.driver + (entry.codriver ? ' / ' + entry.codriver : ''),
+            entry.vehicle, mapping && 'NR car ' + mapping.nrCar].filter(Boolean).join(' · ');
+        }
+        var stage = effect.mode === 'nr' ?
+          target.stages.find(function (name) { return name === (after ? label : change.id); }) :
+          target.stages.find(function (item) {
+            return spec.mode === 'rs' ? item.id === change.id : item.nrStage === (after ? label : change.id);
+          });
+        return typeof stage === 'string' ? stage : stage.label + (stage.nrStage ? ' · NR ' + stage.nrStage : '');
+      }
+      return { result: effect.mode.toUpperCase() + ' · ' + (effect.updated.title || effect.updated.id),
+        before: describe(effect.old, effect.beforeCar, false), after: describe(effect.updated, effect.afterCar, true) };
+    });
+    return { documents: documents, changedPaths: changedPaths, classificationReview: review };
   }
   function createPreparationCalendarWorksheet(docs, programmeId, championship) {
     var documents = clone(docs), prep = documents[PREPARATION_PATH];
@@ -881,14 +1271,7 @@
       events.push(calendarEvent);
     }
     if (scope.mode === 'nr') {
-      var max = 0;
-      (season.rounds || []).forEach(function (round) {
-        var digits = String(round.id).replace(/\D/g, ''), number = Number(digits);
-        if (digits && (!Number.isSafeInteger(number) || number >= 1000000))
-          throw new Error('The existing round IDs need review before adding another round.');
-        if (number > max) max = number;
-      });
-      targetId = 'R' + (max + 1);
+      targetId = nextWorkingNrRoundId(season.rounds || []);
       season.rounds.push({ id: targetId, eventId: eventId, day: '', date: programme.date || '' });
     } else {
       targetId = eventId;
@@ -1475,7 +1858,9 @@
       'Versioned contract and exact nested schema:\n' + JSON.stringify(CONTRACT, null, 2)
     ].filter(Boolean).join('\n\n');
   }
-  var api = { entryContractVersion: 2, preparationContractVersion: 1, preparationPath: PREPARATION_PATH,
+  var api = { entryContractVersion: 2, preparationContractVersion: 1, classificationCorrectionContractVersion: 2, preparationPath: PREPARATION_PATH,
+    retainWorkingManualSource: retainWorkingManualSource,
+    classificationClassFingerprint: classificationClassFingerprint, classificationAdjustmentAnchor: classificationAdjustmentAnchor,
     createEmptySeason: createEmptySeason,
     createWorkingPerson: createWorkingPerson, updateWorkingPersonIdentity: updateWorkingPersonIdentity,
     confirmWorkingFinality: confirmWorkingFinality, updateWorkingActiveRally: updateWorkingActiveRally,
@@ -1484,7 +1869,7 @@
     validatePreparation: validatePreparation, applyPreparationSimpleScoring: applyPreparationSimpleScoring,
     applyPreparationClasses: applyPreparationClasses,
     createPreparationCalendarWorksheet: createPreparationCalendarWorksheet,
-    updateWorkingCalendarEvent: updateWorkingCalendarEvent,
+    updateWorkingCalendarEvent: updateWorkingCalendarEvent, updateWorkingClassification: updateWorkingClassification,
     preparationWorksheet: preparationWorksheet, acceptPreparationWorksheet: acceptPreparationWorksheet,
     materializePreparationWorksheet: materializePreparationWorksheet,
     preparationCatalog: preparationCatalog, preparationScope: preparationScope, preparationSourceId: preparationSourceId,

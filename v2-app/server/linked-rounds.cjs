@@ -21,7 +21,8 @@ function effectiveScope(state, programmeId) {
     if (!source) throw new Error('Linked crew mapping is incomplete.');
     const cells = {};
     for (const [targetRunId, masterRunId] of stageMap) {
-      if (source.cells[masterRunId]) cells[targetRunId] = source.cells[masterRunId];
+      if (source.cells[masterRunId] && !(programme.manualTimingLinked && entry.status === 'DNS'))
+        cells[targetRunId] = source.cells[masterRunId];
     }
     return { ...entry, cells };
   });

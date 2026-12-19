@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent } from 'react';
 import type { AppContext, EntryStatus, Event, Programme, Run } from './types';
 import { Button, Card, Empty, Field, Notice, StaleFormNotice, commaList, fieldText, newId, orderProgrammeEntries, show, useRecordGuard } from './ui';
 import FormRecovery from './FormRecovery';
+import EntryEvidence from './EntryEvidence';
 import { competitionLabel } from './competition';
 
 function SeasonEditor({ ctx }: { ctx: AppContext }) {
@@ -91,9 +92,24 @@ export function EventEditor({ ctx, event }: { ctx: AppContext; event: Event }) {
   </FormRecovery></>;
 }
 
+const calendarLinks = [
+  ['results', 'Official results link'], ['entryList', 'Entry list link'],
+  ['srs', 'Supplementary regulations link'], ['noticeboard', 'Noticeboard (Sportity) link'],
+  ['spectatorGuide', 'Spectator guide link']
+] as const;
+
 function WorkingCalendarEditor({ ctx, event }: { ctx: AppContext; event: Event }) {
   const guard = useRecordGuard(event);
+  const nr = event.seasonId.startsWith('season:nr:');
   const dates = typeof event.sourceEvidence?.dates === 'string' ? event.sourceEvidence.dates : '';
+  const links = event.sourceEvidence?.links;
+  const existingLink = (key: string) => {
+    const value = typeof links === 'object' && links !== null && key in links ?
+      (links as Record<string, unknown>)[key] : '';
+    return typeof value === 'string' ? value : '';
+  };
+  const settings = event.sourceEvidence?.workingRsSettings;
+  const rsSource = typeof settings === 'object' && settings !== null ? settings as Record<string, unknown> : {};
   function submit(formEvent: FormEvent<HTMLFormElement>) {
     formEvent.preventDefault();
     const form = new FormData(formEvent.currentTarget);
@@ -102,7 +118,8 @@ function WorkingCalendarEditor({ ctx, event }: { ctx: AppContext; event: Event }
       return typeof value === 'string' ? value : '';
     };
     void ctx.propose({ type: 'calendar.update', eventId: event.id, patch: {
-      name: raw('name'), dates: raw('dates'), venue: raw('venue')
+      name: raw('name'), dates: raw('dates'), venue: raw('venue'),
+      ...(nr ? { links: Object.fromEntries(calendarLinks.map(([key]) => [key, raw(key)])) } : {})
     } }, snapshot => guard.accept(snapshot.state.events.find(item => item.id === event.id) || event));
   }
   return <>{guard.stale && <StaleFormNotice label="rally" reload={guard.reload} />}
@@ -113,8 +130,73 @@ function WorkingCalendarEditor({ ctx, event }: { ctx: AppContext; event: Event }
         <input id={id} name="dates" defaultValue={dates} maxLength={200} />}</Field>
       <Field label="Venue" hint={event.seasonId.startsWith('season:rs:') ? 'Leave blank to use a matching linked NR venue, when available.' : undefined}>
         {id => <input id={id} name="venue" defaultValue={event.venue || ''} maxLength={200} />}</Field>
+      {nr && <details className="wide">
+        <summary>Rally links</summary>
+        <div className="form-grid">{calendarLinks.map(([key, label]) => <Field key={key} label={label}>
+          {id => <input id={id} name={key} type="url" defaultValue={existingLink(key)} maxLength={2000} />}
+        </Field>)}</div>
+      </details>}
       <div className="wide"><Button disabled={ctx.busy || guard.stale}>Review rally details</Button></div>
-    </FormRecovery></>;
+    </FormRecovery>
+    {!nr && <details><summary>RS round and championship details</summary>
+      <p>These are RS decisions, independent of NR round numbers. Changing championship status can change standings.</p>
+      <form className="form-grid" onSubmit={formEvent => {
+        formEvent.preventDefault();
+        const form = new FormData(formEvent.currentTarget);
+        const round = String(form.get('roundNumber') || '').trim();
+        const nrEvent = String(form.get('nrEventId') || '');
+        const counts = String(form.get('countsForChampionship') || '');
+        void ctx.propose({ type: 'calendar.update', eventId: event.id, patch: { rsSettings: {
+          roundNumber: round ? Number(round) : null, nrEventId: nrEvent || null,
+          countsForChampionship: counts === '' ? null : counts === 'true',
+          championshipEvidence: String(form.get('championshipEvidence') || '')
+        } } }, snapshot => guard.accept(snapshot.state.events.find(item => item.id === event.id) || event));
+      }}>
+        <Field label="RS round number">{id => <input id={id} name="roundNumber" type="number" min="1" step="1"
+          defaultValue={typeof rsSource.roundNumber === 'number' ? rsSource.roundNumber : ''} />}</Field>
+        <Field label="Associated NR event">{id => <select id={id} name="nrEventId"
+          defaultValue={typeof rsSource.nrEventId === 'string' ? rsSource.nrEventId : ''}>
+          <option value="">No associated NR event</option>
+          {ctx.snapshot.state.events.filter(item => item.seasonId === `season:nr:${ctx.season?.year}` && item.sourceId)
+            .map(item => <option key={item.id} value={item.sourceId}>{item.name}</option>)}
+        </select>}</Field>
+        <Field label="RS championship status">{id => <select id={id} name="countsForChampionship"
+          defaultValue={typeof rsSource.countsForChampionship === 'boolean' ? String(rsSource.countsForChampionship) : ''}>
+          <option value="">Unconfirmed</option><option value="true">Championship round</option>
+          <option value="false">Non-scoring event</option></select>}</Field>
+        <Field label="Championship evidence">{id => <input id={id} name="championshipEvidence" maxLength={1000}
+          defaultValue={typeof rsSource.championshipEvidence === 'string' ? rsSource.championshipEvidence : ''} />}</Field>
+        <Button disabled={ctx.busy || guard.stale}>Review RS round details</Button>
+      </form>
+    </details>}</>;
+}
+
+function StartCalendarWorksheet({ ctx, event }: { ctx: AppContext; event: Event }) {
+  const targets = event.worksheetTargets || [];
+  const available = targets.filter(target => !target.programmeId);
+  if (!targets.length) return null;
+  return <Card title="Enter results for this rally">
+    {targets.map(({ id, label, programmeId }) => programmeId && <Button key={id} type="button" disabled={ctx.busy}
+      onClick={() => ctx.openProgramme(programmeId, 'timing')}>Resume worksheet: {label}</Button>)}
+    {available.length > 0 && <form className="form-grid" onSubmit={submit => {
+      submit.preventDefault();
+      const data = new FormData(submit.currentTarget), id = newId('programme');
+      void ctx.propose({ type: 'worksheet.start', id, eventId: event.id,
+        targetId: fieldText(data, 'targetId'), stageCount: Number(fieldText(data, 'stageCount')) },
+      () => ctx.openProgramme(id, 'timing'));
+    }}>
+      <Field label="Round or event">{id => <select id={id} name="targetId" required
+        defaultValue={available.length === 1 ? available[0].id : ''}>
+        <option value="" disabled>Choose a round or event</option>
+        {available.map(target => <option key={target.id} value={target.id}>{target.label}</option>)}
+      </select>}</Field>
+      <Field label="Number of stages" hint="Creates SS1 to SSN. For custom stage labels, add a programme first.">
+        {id => <input id={id} name="stageCount" type="number" min="1" max="100" step="1" required />}
+      </Field>
+      <p className="wide muted">Starts a private worksheet against this existing calendar target. It does not publish or infer any times, crews or points.</p>
+      <div className="wide"><Button disabled={ctx.busy}>Review starting worksheet</Button></div>
+    </form>}
+  </Card>;
 }
 
 function SourceArchives({ ctx, event }: { ctx: AppContext; event: Event }) {
@@ -547,11 +629,6 @@ export default function Setup({ ctx }: { ctx: AppContext }) {
       <p>Keep dates, runs, entrants and points profiles independent. Future rules can remain unknown while you prepare.</p></div>
     <Card title="Season">
       {ctx.integrated ? <><Notice>Existing working calendars and private season plans are available here. A private plan does not create an official season or define its rules.</Notice>
-      {season?.privatePreparation && ctx.handoffSeason && <div className="button-row">
-        <Button type="button" disabled={ctx.busy} onClick={() => ctx.handoffSeason?.(season.id)}>
-          {season.workingSeasonExists ? 'Review season settings in existing admin' : 'Set up this season in existing admin'}
-        </Button>
-      </div>}
       {season?.privatePreparation && !season.workingSeasonExists && <details>
         <summary>Create an empty working season for {season.year}</summary>
         <p>Copy basic NR settings as placeholders only. The calendar, results, RS rules and events remain empty.
@@ -614,6 +691,20 @@ export default function Setup({ ctx }: { ctx: AppContext }) {
         </div>
         {event && (!ctx.integrated || event.privatePreparation ? <EventEditor key={event.id} ctx={ctx} event={event} /> :
           <WorkingCalendarEditor key={event.id} ctx={ctx} event={event} />)}
+        {ctx.integrated && event?.entryEvidence?.mode === 'nr' && <details key={`round:${event.id}`}><summary>Add a round to this rally</summary>
+          <FormRecovery ctx={ctx} formKey={`round:${event.id}:create`} base={String(ctx.snapshot.revision)}
+            label="new round" className="form-grid" onSubmit={submit => {
+              submit.preventDefault();
+              const data = new FormData(submit.currentTarget);
+              void ctx.propose({ type: 'calendar.update', eventId: event.id,
+                patch: { addRound: { day: fieldText(data, 'day'), date: fieldText(data, 'date') } } });
+            }}>
+            <Field label="Day label (optional)">{id => <input id={id} name="day" maxLength={200} />}</Field>
+            <Field label="Calendar round date (optional)">{id => <input id={id} type="date" name="date" />}</Field>
+            <p className="wide muted">Adds a calendar round only. Stage times, results and entry coverage stay unchanged.</p>
+            <div className="wide"><Button disabled={ctx.busy}>Review new round</Button></div>
+          </FormRecovery>
+        </details>}
         <details><summary>Add a rally</summary><FormRecovery ctx={ctx} formKey={`event:${season.id}:create`}
           base={String(ctx.snapshot.revision)} label="new rally" className="form-grid" onSubmit={createEvent} key={season.id}>
           <Field label="Rally name">{id => <input id={id} name="name" required />}</Field>
@@ -636,6 +727,8 @@ export default function Setup({ ctx }: { ctx: AppContext }) {
           <Button disabled={ctx.busy}>Review new programme</Button>
         </FormRecovery></details>}
       </Card>
+      {ctx.integrated && event && !event.privatePreparation && <StartCalendarWorksheet key={event.id} ctx={ctx} event={event} />}
+      {ctx.integrated && event?.entryEvidence && <EntryEvidence key={event.id} ctx={ctx} event={event} />}
       {!ctx.integrated && event?.sourceArchives?.length ? <SourceArchives ctx={ctx} event={event} /> : null}
       {!ctx.integrated && event?.sourceRosters?.length ? <RosterReviews ctx={ctx} event={event} /> : null}
       {event && <Card title={ctx.integrated ? 'Copy stages and crews into private preparation' : 'Pre-stage a complete timing sheet'}>

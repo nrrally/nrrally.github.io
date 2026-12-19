@@ -1,5 +1,14 @@
 # Data model
 
+The isolated, undeployed structural-correction repair adds optional private
+preparation `manualSourceArchive` records. Each records `year`, `resultId`,
+the complete preceding linked result as JSON `snapshot`, its SHA-256 `digest`,
+and attributed `actor`, `at`, `operationId`, `reason`. These records are appended
+by reviewed manual detach, retained by ordinary edits, and excluded from public
+projections. They preserve original observations independently of a subsequent
+link's new reviewed baseline. Existing exact History undo/backup restore remains
+available; compatible host/frame `nrrally-v2-host-31` and AI validation are required.
+
 All data is JSON documents.
 - **In the admin and the tools,** each document has a path (`data/site.json`, `data/seasons/2026/rounds/R4.json` and so on).
 - **In the database,** each path maps to one document id, and the JSON is stored as text in the field `json`.
@@ -564,6 +573,34 @@ overall and class positions remain unchanged. Later-stage times remain independe
 observations even after an earlier missing value.
 `timeEvidence` is stage-aligned. For `reviewed-nr-copy`, it records the NR round, car,
 exact stage ID and copied value as a snapshot; it never becomes a live pointer.
+If the original NR stage key is corrected, optional `mappedNrStage` is its current
+reference. The original `nrStage`, `nrCar` and `value` stay as recorded at copy time.
+
+For explicitly linked manual results from 2027 onward, private `manualTimingLink`
+version 1 retains the original manual status, stage definitions and source rows
+alongside ordered unique stage mappings and stable crew correspondences. The
+working validator compares the stored effective stages, observations and
+classification to the current NR master. RS owns status, class and penalties;
+NR stage ranks are not copied. The public projection strips the private field
+and retains only the effective classification and standard NR associations.
+An association alone on a manual result is not an ongoing link.
+
+For saved key corrections, optional `timingKeys: {version: 1, cars, stages}`
+holds pairs from retained car to effective car and from retained stage to
+effective label. NR stage pairs use the original stage key; RS stage pairs use
+the stable stage ID. Only changed keys are recorded. Original observations,
+retained programme stages and copied values do not change. Current linked
+mappings resolve the effective NR car and stage while preserving RS's own
+car, stage label, class and penalty decisions. `addedEntries.nrCar` on raw
+RS timing retains the car recorded at addition time, not the current mapping.
+Manual link keys are private and removed with `manualTimingLink` from the
+public projection. NR and raw RS timing keys remain with their retained
+timing contracts where public validation uses them. Private adjustment and
+class-draft anchors can be rebound only when they still identify the original
+crew and evidence; the saved decisions and reasons stay intact.
+Source-backed RS car-number and RS stage-label mappings are currently held
+before publication because an older public reader rejects those corrected
+records. The retained original is not rewritten or omitted to avoid that hold.
 
 Under the legacy policy, `nonScoringPeople` remains a private, season-scoped manual RS scoring exclusion, separate
 from the membership map and never proof of non-membership. An excluded role does not

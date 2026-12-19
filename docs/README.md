@@ -38,11 +38,16 @@ entry for that confirmation and the now-required paired data/code rollback seque
 The coordinator also reported the separately authorized reviewed RS source class-order
 activation on 2026-11-12; see [recovery.md](recovery.md) for its boundaries and rollback.
 
-The v2 public entry and the signed-in admin's **Open v2** provide a common workspace
+The v2 public entry and the signed-in v2 admin provide a common workspace
 for supported NR and RS preparation, timing, results, class assignments and simple
 configurable points. Existing published seasons retain their scoring until an explicit
-reviewed transition. The existing admin remains available for unsupported tasks and
-the final **Review & publish** step. Start with the
+reviewed transition. The local v2 candidate uses **Review & publish** for saved
+crew, car, vehicle and stage-label corrections for supported classifications.
+Source-backed RS car-number and RS stage-label corrections are held for older
+public-reader compatibility; other supported corrections remain available.
+Linked RS timing still follows NR; saved adjustments and
+class drafts are retained. Changes to the makeup of a linked roster or stage
+programme and exceptional source imports have separate limits. Start with the
 [v2 workflow](data-entry-guide.md#v2-admin-workflow) and
 [release/recovery boundaries](recovery.md#v2-interface-and-data-compatibility).
 
