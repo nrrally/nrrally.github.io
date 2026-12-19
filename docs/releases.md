@@ -6,15 +6,26 @@ Update this file **before every push**, together with affected documentation.
 After an approved deployment, verify its actual SHA/status and record that separately.
 Do not put private History identifiers, account identities, property IDs or backups here.
 
-## Separate v2 release candidate (not deployed)
+## V2 release — deployed 2026-12-19
 
-The user authorized a code-only deployment when this candidate is ready. This
-does not authorize publishing or changing sporting data, provider rules or
-configuration. The candidate combines the existing v2 work and the linked
-structural repair, retaining uncommitted prototype and documentation separately
-from the preview worktree. The coordinated shell cache version is `v2-8`;
-the admin host and frame use `nrrally-v2-host-31`. No data migration is planned.
-The authorized destination is `main` for the existing GitHub Pages site.
+The approved code-only release from `main`, revision
+[`b90414bbddc084e6e6ce73bc27dc85e4707779c6`](https://github.com/nrrally/nrrally.github.io/commit/b90414bbddc084e6e6ce73bc27dc85e4707779c6),
+deployed to [nrrally.co.za](https://nrrally.co.za/) in the
+[successful GitHub Pages run](https://github.com/nrrally/nrrally.github.io/actions/runs/50461680775).
+That approval did not authorize changes to sporting data, provider rules or
+configuration. The release combines the existing v2 work and the linked structural repair,
+retaining uncommitted prototype and documentation separately from the preview
+worktree. The coordinated shell cache version is `v2-8`; the admin host and
+frame use `nrrally-v2-host-31`.
+
+Anonymous HTTPS checks matched the live public and admin shells and key assets
+to the release commit. A read-only browser check loaded the public site and
+admin sign-in screen without sending writes or analytics. Live sign-in itself
+was not tested. Protected pre- and post-deployment Firestore inventories matched.
+No sporting data, provider rules or configuration changed; no data migration ran.
+
+The approved follow-up to `main` corrects only this ledger. It changes no
+application behavior, asset versions, guide edition, data or rollback requirements.
 
 The isolated candidate passed type checking, an admin/public production build,
 the bridge and AI checks, the public-reader suite, a fictional packaged season
@@ -35,9 +46,8 @@ and worksheet intake, followed by TypeScript, both production builds, the
 packaged fictional browser walkthrough, public reader/browser checks and the
 local Firestore emulator rehearsal. The actual pre-release reader was checked
 anonymously; no production test writes or analytics collections were made.
-The preceding Pages build for the current `main` had remained reported as
-building; verify the new deployment and its actual commit rather than assuming
-that a successful push reaches the site.
+The preceding Pages build had remained reported as building. The v2 deployment
+was verified against its actual commit as recorded above.
 
 For a new RS classification, a private worksheet can preview and explicitly
 review CSV/TSV rows before staging and conversion. The shared spreadsheet parser
@@ -50,10 +60,11 @@ cache replacement or provider-level minimum-client enforcement. The protected
 Firestore snapshot excludes photos, Auth, indexes, rules and provider
 configuration. Confirm those recovery requirements before any deployment.
 
-## Isolated manual-link structural repair (not deployed)
+## Isolated manual-link structural repair (pre-release record)
 
 Adopted into a separate release candidate without changing the preview worktree.
-No push, production write, migration or provider-rule change has been made.
+The isolated rehearsal did not push code or change production. The repair was
+then deployed as part of the code-only release above.
 
 The repair reanchors verified adjustments before RS stage/crew addition and
 manual relinking parity checks, and uses the reanchor category only when the
@@ -106,9 +117,12 @@ is ready; publication of real sporting data is not authorized by that request.
 This is a human/agent release invariant, not a pre-push hook or CI gate. A failed check
 must be addressed; there is no automation that can infer approvals or certify private recovery.
 
-## 2027 admin consolidation (local candidate)
+## 2027 admin consolidation (pre-release notes)
 
-Latest local candidate: v2 corrects saved crew, car, vehicle and stage labels
+These notes record the earlier local work and its scope at the time. See the
+release above for the deployed revision and current limitations.
+
+The release candidate corrects saved crew, car, vehicle and stage labels
 for supported independent, source-backed and linked classifications, subject to
 the source-backed RS car and stage-label holds above. NR remains
 the master for shared timing and crew roles; RS retains its own car, stage label,
@@ -125,8 +139,8 @@ public bundle and `v2-8` shells; retire old admin tabs. A rollback after saving
 corrected source keys must preserve compatible code or review an atomic data
 restore. General RS PDF import, replacement CSV import, restructuring an ongoing manual link,
 and provider-level recovery remain separate. The fictional rehearsal does not
-certify live sign-in or Firestore rules. No migration has run; this candidate
-has not been pushed or deployed.
+certify live sign-in or Firestore rules. No migration ran during the rehearsal
+or the code-only release.
 
 Packaged release walkthrough: edited the existing fictional 2027 event, then
 prepared an empty fictional season, two NR rounds and an RS rally, selected
