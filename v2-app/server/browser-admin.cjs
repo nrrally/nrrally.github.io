@@ -10,7 +10,7 @@ const { applyCommand, checkState } = require('./commands.cjs');
 const AI = require('../../assets/ai-import.js');
 const E = require('../../assets/engine.js');
 const MI = require('../../assets/membership-identifiers.js');
-const ADMIN_HOST_CONTRACT = 'nrrally-v2-host-31';
+const ADMIN_HOST_CONTRACT = 'nrrally-v2-host-32';
 const NUMBERS_PATH = 'data/membership-numbers.json';
 const clone = value => JSON.parse(JSON.stringify(value));
 const fail = (message, code = 'unsupported_operation') => {

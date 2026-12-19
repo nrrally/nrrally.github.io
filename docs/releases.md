@@ -6,6 +6,34 @@ Update this file **before every push**, together with affected documentation.
 After an approved deployment, verify its actual SHA/status and record that separately.
 Do not put private History identifiers, account identities, property IDs or backups here.
 
+## V2 classification PDF exports — 2026-12-19 release
+
+The approved code-only push to `main` gives v2 a dedicated **PDF exports** page
+with season, NR/RS and event/round selection, published status, unavailable
+results and retry. **Review & publish** links to it. Classic and v2 share the
+existing published-data checks, filename, PDF template and sandbox. Saved,
+verified private numbers are included only in authorized 2026 downloads.
+This does not add PDF import or change scoring, provider rules, configuration,
+Firebase data, the public reader or the guide's reference edition. No migration.
+
+Pre-push validation: TypeScript, both production builds, the classification PDF
+unit suite and `NRR_V2_PDF_ONLY=1 node tools/tests/admin-access-e2e.js` on
+fictional data. Downloaded NR and RS samples matched Classic in extracted text
+and rendered pages. An independent 2027 sample excluded protected numbers and
+used the published timing rather than the changed working time. The Classic
+PDF browser suite also passed its authorization, document-version, library
+integrity and pagination checks; the v2 publication and backup smoke passed.
+Live sign-in and an authenticated production download are not part of this
+verification.
+
+Coordinated shell cache version: `v2-9`; admin host/frame: `nrrally-v2-host-32`.
+Close old admin tabs and reopen after deployment. For this export-only change,
+roll back the matching shell, host and frame together to the preceding live
+version. No database rollback is needed for this change; the earlier v2 data
+compatibility limits below still apply. Protected code and Firestore backups
+were verified before editing, with a fresh inventory before deployment. The
+Firestore backup does not cover Auth, photos, indexes or provider configuration.
+
 ## V2 release — deployed 2026-12-19
 
 The approved code-only release from `main`, revision

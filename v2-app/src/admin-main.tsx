@@ -48,6 +48,7 @@ if (!host) {
         return host.publishReviewed(revision, message, ADMIN_HOST_CONTRACT);
       },
       download: () => host.downloadWorkingBackup(ADMIN_HOST_CONTRACT),
+      pdfSeasons: () => host.pdfSeasons(ADMIN_HOST_CONTRACT),
       pdfChoices: (year, mode) => host.publishedPdfChoices(year, mode, ADMIN_HOST_CONTRACT),
       downloadPdf: (year, mode, id) => host.downloadPublishedPdf(year, mode, id, ADMIN_HOST_CONTRACT),
       history: () => host.publicationHistory(ADMIN_HOST_CONTRACT),

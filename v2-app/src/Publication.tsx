@@ -1,15 +1,15 @@
 import { useState } from 'react';
 import type { PublicationActions, PublicationHistoryEntry, PublicationReview } from '../server/browser-admin.cjs';
-import { Button, Card, Field, Notice } from './ui';
+import { Button, Card, Notice } from './ui';
 
 function failureMessage(error: unknown, fallback: string) {
   return error && typeof error === 'object' && 'message' in error && typeof error.message === 'string'
     ? error.message : fallback;
 }
 
-export default function Publication({ actions, disabled, onBusy, refresh, scope }: {
+export default function Publication({ actions, disabled, onBusy, refresh, openPdfExports }: {
   actions: PublicationActions; disabled: boolean; onBusy(busy: boolean): void; refresh(): Promise<void>;
-  scope?: { year: number; mode: 'nr' | 'rs' };
+  openPdfExports?: () => void;
 }) {
   const [state, setState] = useState<{ review?: PublicationReview; error?: string }>(() => {
     try { return { review: actions.review() }; }
@@ -103,9 +103,8 @@ export default function Publication({ actions, disabled, onBusy, refresh, scope 
     <div className="button-row">
       <Button type="button" disabled={disabled} onClick={() => void run(actions.download, false)}>Download a working backup</Button>
       <Button type="button" disabled={disabled} onClick={() => void run(async () => setHistory(await actions.history()), false)}>Load History</Button>
+      {openPdfExports && <Button type="button" disabled={disabled} onClick={openPdfExports}>Published classification PDF</Button>}
     </div>
-    {scope && <PdfExport key={`${scope.mode}:${scope.year}`} {...scope} actions={actions} disabled={disabled}
-      run={operation => void run(operation, false)} notify={setNotice} />}
     <details>
       <summary>Restore a protected working backup</summary>
       <p className="muted">This stages a full replacement for review. Keep a fresh protected backup before starting.
@@ -142,32 +141,4 @@ export default function Publication({ actions, disabled, onBusy, refresh, scope 
       </details>)}
     </Card>}
   </section>;
-}
-
-function PdfExport({ year, mode, actions, disabled, run, notify }: {
-  year: number; mode: 'nr' | 'rs'; actions: PublicationActions; disabled: boolean;
-  run(operation: () => Promise<void>): void; notify(message: string): void;
-}) {
-  const [choices, setChoices] = useState<Array<{ id: string; name: string }> | null>(null);
-  const [id, setId] = useState('');
-  return <details>
-    <summary>Published classification PDF</summary>
-    <p className="muted">{mode.toUpperCase()} {year}. Unpublished edits are never included.
-      {year === 2026 && ' Authorized exports may include private competitor numbers; keep the file protected.'}</p>
-    <div className="button-row">
-      <Button type="button" disabled={disabled} onClick={() => run(async () => {
-        const options = await actions.pdfChoices(year, mode);
-        setChoices(options); setId(options[0]?.id || '');
-      })}>Load published classifications</Button>
-      {choices?.length ? <>
-        <Field label="Published event or round">{fieldId =>
-          <select id={fieldId} value={id} disabled={disabled} onChange={event => setId(event.currentTarget.value)}>
-            {choices.map(option => <option key={option.id} value={option.id}>{option.name}</option>)}
-          </select>}
-        </Field>
-        <Button type="button" disabled={disabled || !id} onClick={() =>
-          run(async () => notify(await actions.downloadPdf(year, mode, id)))}>Export Classification PDF</Button>
-      </> : choices && <p>No published classifications for this season and competition.</p>}
-    </div>
-  </details>;
 }

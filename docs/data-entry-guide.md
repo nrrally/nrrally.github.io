@@ -58,7 +58,8 @@ separate limits. This repair is not yet in the existing fictional preview or liv
    photo bytes are
    not in History, so back up before staging a photo change.
 
-**Review & publish** also offers a published-classification PDF and protected
+Open **PDF exports** in the v2 sidebar (or **Published classification PDF**
+under **Review & publish**). **Review & publish** also offers protected
 working-backup restore. **Content & recovery → Open document import** and a
 profile's **Advanced identity review** open focused tools over the current
 workspace; edits return to v2's review and are not published automatically.
@@ -154,10 +155,13 @@ How to get a season or round's official data into the site correctly. Manual ent
 <a id="classification-pdf-export-code-only-release-candidate"></a>
 ## Classification PDF export
 
-The admin **PDF exports** menu selects a season, NR/RS competition
-and event or round. An authorized admin can export only a nonempty published
-classification; unpublished editor changes are not used. If data or authorization
-changes during the operation, reload and retry. A missing result remains unavailable.
+In v2, open **PDF exports**, choose the export season and NR or RallyeSport,
+then select a published-calendar event or round. Check **Published status**
+and choose **Export Classification PDF**. Upcoming or empty results remain
+visible but cannot be downloaded. Unpublished editor changes are never included.
+Use **Refresh published results** if a classification changes, or **Retry**
+if the catalogue fails to load. Reopen or sign back in if the session changed.
+This uses the same filename and scoresheet as the Classic admin.
 The displayed source-based finality is preserved; scoring approval alone does not make
 a result final. The export does not publish, sign, amend or certify results.
 

@@ -150,11 +150,15 @@ async function main() {
         await page.locator('.adm-main h1').filter({ hasText: /^RallyeSport$/ }).waitFor();
       }
     }
-    if (pdfTest || pdfEmpty) {
-      await page.goto(base + '/admin/index.html');
+    async function openClassicPdf(reload = false) {
+      if (reload) await page.reload();
+      else await page.goto(base + '/admin/index.html#/');
       await page.locator('.adm-main h1').waitFor();
       await page.evaluate(() => { location.hash = '#/pdf-exports'; });
       await page.getByRole('heading', { name: 'PDF exports' }).waitFor();
+    }
+    if (pdfTest || pdfEmpty) {
+      await openClassicPdf();
       try { await page.getByLabel('Event or round').selectOption('rs-r5', { timeout: 5000 }); }
       catch (error) { console.error(await page.locator('main').innerText()); throw error; }
       if (pdfEmpty) {
@@ -237,9 +241,7 @@ async function main() {
       await page.getByText(/database refused/i).first().waitFor();
       assert.equal(unexpectedDownload, false, 'access revoked during rendering must not download');
       denyAtRevisionRead = 0;
-      await page.goto(base + '/admin/index.html');
-      await page.locator('.adm-main h1').waitFor();
-      await page.evaluate(() => { location.hash = '#/pdf-exports'; });
+      await openClassicPdf(true);
       await page.getByLabel('Event or round').selectOption('rs-r5');
       denyRevision = true;
       unexpectedDownload = false;

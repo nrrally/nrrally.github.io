@@ -10,6 +10,7 @@ import Results from './Results';
 import Recovery from './Recovery';
 import LinkedRounds from './LinkedRounds';
 import Publication from './Publication';
+import PdfExports from './PdfExports';
 import type { PublicationActions } from '../server/browser-admin.cjs';
 import { competition, competitionLabel } from './competition';
 import type { FictionalDraftAccess } from './SyntheticDraftBackup';
@@ -1125,6 +1126,7 @@ export default function App({ draftAccess, administration }: {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [loadError, setLoadError] = useState('');
   const [page, setPage] = useState('overview');
+  const [pdfMode, setPdfMode] = useState<'nr' | 'rs'>('rs');
   const [seasonId, setSeasonId] = useState('');
   const [programmeId, setProgrammeId] = useState('');
   const [bioPersonId, setBioPersonId] = useState('');
@@ -1315,6 +1317,9 @@ export default function App({ draftAccess, administration }: {
       <nav aria-label="Administration">
         {pages.map(([id, label]) => <button key={id} type="button" className={page === id ? 'nav-item active' : 'nav-item'}
           aria-current={page === id ? 'page' : undefined} disabled={busy} onClick={() => setPage(id)}>{label}</button>)}
+        {administration && <button type="button" className={page === 'pdf-exports' ? 'nav-item active' : 'nav-item'}
+          aria-current={page === 'pdf-exports' ? 'page' : undefined} disabled={busy}
+          onClick={() => { setPdfMode('rs'); setPage('pdf-exports'); }}>PDF exports</button>}
       </nav>
       {administration ? <div className="stack">
         <Button disabled={busy || Boolean(pending)} onClick={() => setPage('publication')}>Review & publish</Button>
@@ -1332,7 +1337,7 @@ export default function App({ draftAccess, administration }: {
             void refresh().then(() => notify(`${administration ? 'Working copy' : 'Local draft'} refreshed. Unfinished edits remain open for review.`, 'info'))
               .catch(error => notify(error instanceof Error ? error.message : 'Could not refresh the local draft.', 'error'));
           }}>{administration ? 'Refresh working copy' : 'Refresh local draft'}</Button></div>
-        <div className="selectors">
+        {page !== 'pdf-exports' && <div className="selectors">
           <label>Season <select aria-label="Season" value={season?.id || ''} onChange={event => {
             setSeasonId(event.target.value); setProgrammeId('');
           }}><option value="" disabled>Select a season</option>
@@ -1340,12 +1345,12 @@ export default function App({ draftAccess, administration }: {
           <label>Programme <select aria-label="Programme" value={programme?.id || ''} onChange={event => setProgrammeId(event.target.value)}>
             <option value="" disabled>Select a programme</option>
             {programmes.map(item => <option key={item.id} value={item.id}>{item.name}{item.sourceEvidence?.sourceStatus === 'entry list only' ? ' (entry list only)' : ''}</option>)}</select></label>
-        </div>
+        </div>}
       </header>
       <main id="main" className="content">
-        {season?.workingCatalogueOnly && <Notice>This season currently shows its working calendar. Use Season &amp; rallies to prepare
+        {page !== 'pdf-exports' && season?.workingCatalogueOnly && <Notice>This season currently shows its working calendar. Use Season &amp; rallies to prepare
           a results worksheet. The calendar alone does not establish a classification or points.</Notice>}
-        {administration && season && Number(season.year) > 2026 && !season.workingCatalogueOnly &&
+        {page !== 'pdf-exports' && administration && season && Number(season.year) > 2026 && !season.workingCatalogueOnly &&
           !season.privatePreparation && <Notice kind="warning">Points are available only when a supported profile is configured.
             Timing changes use the existing review and publish workflow; unsupported rules remain held.</Notice>}
         {message && <div className="message"><Notice kind={message.level}>{message.text}</Notice>
@@ -1372,8 +1377,13 @@ export default function App({ draftAccess, administration }: {
         {page === 'overview' && <Overview ctx={ctx} navigate={setPage} />}
         {page === 'publication' && administration &&
           <Publication actions={administration.publication} disabled={ctx.busy} onBusy={setBusy} refresh={refresh}
-            scope={ctx.season && !ctx.season.privatePreparation && /^(season:nr:|season:rs:)\d{4}$/.test(ctx.season.id) ?
-              { year: Number(ctx.season.year), mode: ctx.season.id.startsWith('season:rs:') ? 'rs' : 'nr' } : undefined} />}
+            openPdfExports={() => {
+              setPdfMode(competition(season?.league || '') === 'NR' ? 'nr' : 'rs');
+              setPage('pdf-exports');
+            }} />}
+        {page === 'pdf-exports' && administration &&
+          <PdfExports initialYear={season?.year ? Number(season.year) : undefined} initialMode={pdfMode}
+            actions={administration.publication} disabled={busy} onBusy={setBusy} />}
         {page === 'setup' && (administration ? <><Setup ctx={ctx} />
           {programme?.linkedTiming ? <LinkedReadOnly key={programme.id} ctx={visible} corrections="stage" /> :
             programme?.sourceEvidence?.sourceStatus === 'entry list only' ? <EntryListOnly ctx={ctx} /> :

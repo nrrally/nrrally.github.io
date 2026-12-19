@@ -113,7 +113,7 @@ the new 192px PNG and that its dimensions are correct. The existing public and a
 browser suites also assert their respective icon paths. The icon is a square crop of
 `assets/official-logo.jpg`; inspect it at browser-tab size as well as full size.
 
-## Admin classification PDF (release candidate)
+## Admin classification PDF
 
 `node --test tools/tests/classification-pdf.test.js` checks published source timing,
 event-only RS0 positions, conservative finality, classification counts and rejection
@@ -133,6 +133,15 @@ rendered all currently published classifications locally from anonymous public G
 using the real pinned library bytes; private PDFs/screenshots remain outside Git.
 No real Google authentication is tested. The user must verify sign-in and download
 after deployment. No PDF CDN is used at runtime.
+
+For the packaged v2 surface, set `NRR_V2_PDF_ONLY=1` and run
+`node tools/tests/admin-access-e2e.js` after building the admin package. Set
+`NRR_V2_PDF_DIR` to a private directory to retain the fictional downloads.
+This covers the sidebar entry, season and competition switching, published
+status, retry, an unavailable round and actual Classic and v2 NR/RS PDF
+downloads without provider writes or external traffic. Compare the Classic
+and v2 samples with a PDF renderer and text extractor; verify the later-season
+sample omits the private numbers and retains published rather than working times.
 
 ## Private membership numbers (code deployed)
 

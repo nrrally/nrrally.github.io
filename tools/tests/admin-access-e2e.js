@@ -6,6 +6,7 @@ const http = require('node:http');
 const E = require('../../assets/engine.js');
 const AI = require('../../assets/ai-import.js');
 const MI = require('../../assets/membership-identifiers.js');
+const pdfOnly = process.env.NRR_V2_PDF_ONLY === '1';
 const fixtures = require('./ai-fixtures.js').docs();
 fixtures['data/site.json'].analytics = { enabled: true, measurementId: 'G-' + 'A'.repeat(10) };
 const workingSeason = fixtures['data/seasons/2026/season.json'];
@@ -109,7 +110,7 @@ if (process.env.NRR_V2_SMOKE_ONLY === '1') {
   put('docs/site', { json: field(site) });
   put('docs/season_2027', { json: field(season) });
 }
-if (process.env.NRR_V2_RS_ONLY === '1') {
+if (process.env.NRR_V2_RS_ONLY === '1' || pdfOnly) {
   const { site, season } = AI.createEmptySeason(fixtures, 2027, 2026, false);
   season.events.push({ id: 'existing-rally', name: 'Fictional 2027 NR rally', venue: '', dates: '', links: {} });
   season.rounds.push({ id: 'R1', eventId: 'existing-rally', day: '', date: '', results: true });
@@ -152,6 +153,12 @@ if (process.env.NRR_V2_RS_ONLY === '1') {
   put('docs/site', { json: field(site) });
   put('docs/season_2027', { json: field(season) });
   put('docs/round_2027_R1', { json: field(futureRound) });
+  if (pdfOnly) {
+    season.rounds.push({ id: 'R2', eventId: 'existing-rally', day: 'Day 2', date: '', results: false });
+    put('public/season_2027', { json: field({ season: AI.projectPublic(season, workingPeople), rounds: { R1: futureRound } }) });
+    futureRound.entries[0].times[0] = '09:59.0';
+    put('docs/round_2027_R1', { json: field(futureRound) });
+  }
 }
 const bootstrapBackup = process.env.NRR_V2_BOOTSTRAP_ONLY === '1' ? (() => {
   const { site, season } = AI.createEmptySeason(fixtures, 2027, 2026, true);
@@ -185,7 +192,7 @@ async function main() {
   const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_EXECUTABLE_PATH, headless: !interactive });
   let release, waiting, block = false, denyAdmins = false, removeAdmin = false, rejectRsWarning = false;
   try {
-    let failWorkingRead = false, loseCommitResponse = false;
+    let failWorkingRead = false, loseCommitResponse = false, failPdfList = false;
     const ctx = await browser.newContext({ serviceWorkers: 'block',
       ...(process.env.NRR_V2_MOBILE === '1' ? { viewport: { width: 390, height: 844 } } : {}) });
     await ctx.addInitScript(() => {
@@ -238,6 +245,10 @@ async function main() {
       } else if ((!key.startsWith('public/') && !authorized) || (key === 'config/admins' && denyAdmins)) {
         status = 403; body = { error: { status: 'PERMISSION_DENIED' } };
       } else {
+        if (failPdfList && key === 'public/season_2027') {
+          failPdfList = false;
+          return route.abort('failed');
+        }
         if (failWorkingRead && key === 'docs') return route.abort('failed');
         if (block && key === 'public/site') {
           block = false; waiting(); await new Promise(resolve => { release = resolve; });
@@ -268,6 +279,61 @@ async function main() {
       assert.equal(await page.locator('#demoBtn, .adm-main, .demo-bar, .adm-nav').count(), 0);
       assert.ok(await page.locator('.site-disclosure').isVisible());
     };
+    if (pdfOnly) {
+      await page.clock.setFixedTime(new Date('2027-01-05T10:00:00Z'));
+      await page.goto(base + '/admin/');
+      await signin(); await page.locator('#signInBtn').click();
+      const workspace = page.frameLocator('#adminV2Frame');
+      await workspace.getByRole('button', { name: 'PDF exports', exact: true }).click();
+      const year = workspace.getByLabel('Export season', { exact: true });
+      const competition = workspace.getByLabel('Competition', { exact: true });
+      const result = workspace.getByLabel('Published event or round', { exact: true });
+      const exportButton = scope => scope.getByRole('button', { name: 'Export Classification PDF', exact: true });
+      async function download(scope, expected, sample) {
+        const [file] = await Promise.all([page.waitForEvent('download'), exportButton(scope).click()]);
+        assert.equal(file.suggestedFilename(), `classification-${expected}.pdf`);
+        assert.equal(await file.failure(), null);
+        assert.equal(fs.readFileSync(await file.path()).subarray(0, 5).toString(), '%PDF-');
+        if (process.env.NRR_V2_PDF_DIR) await file.saveAs(path.join(process.env.NRR_V2_PDF_DIR, `${sample}.pdf`));
+      }
+      assert.equal(await competition.inputValue(), 'rs');
+      await year.selectOption('2026');
+      await result.selectOption('synthetic-rs-event');
+      await workspace.getByText('Final classification', { exact: true }).waitFor();
+      await workspace.getByText(/Authorized 2026 exports include/).waitFor();
+      await download(workspace, 'synthetic-rs-result', 'v2-rs-2026');
+      await competition.selectOption('nr');
+      await result.selectOption('R1');
+      await download(workspace, 'R1', 'v2-nr-2026');
+      failPdfList = true;
+      await year.selectOption('2027');
+      await workspace.getByRole('alert').filter({ hasText: /couldn.t reach the database/i }).waitFor();
+      await workspace.getByRole('button', { name: 'Retry', exact: true }).click();
+      await result.selectOption('R2');
+      await workspace.getByText('No published classification is available for this selection.').waitFor();
+      assert.equal(await exportButton(workspace).isDisabled(), true);
+      assert.equal(await workspace.getByText(/Authorized 2026 exports include/).count(), 0);
+      await result.selectOption('R1');
+      await download(workspace, 'R1', 'v2-nr-2027');
+      await workspace.getByRole('button', { name: 'Refresh published results', exact: true }).click();
+      await result.waitFor();
+      await workspace.getByRole('button', { name: 'Content & recovery', exact: true }).click();
+      await workspace.getByText('Classic admin fallback', { exact: true }).click();
+      await workspace.getByRole('button', { name: 'Open classic fallback' }).click();
+      await page.locator('#adminV2Frame').waitFor({ state: 'detached' });
+      await page.evaluate(() => { location.hash = '#/pdf-exports'; });
+      await page.getByRole('heading', { name: 'PDF exports', exact: true }).waitFor();
+      const classicCompetition = page.locator('.adm-main').getByLabel('Competition');
+      await classicCompetition.selectOption('rs');
+      await download(page, 'synthetic-rs-result', 'classic-rs-2026');
+      await classicCompetition.selectOption('nr');
+      await download(page, 'R1', 'classic-nr-2026');
+      assert.deepEqual(writes, []);
+      assert.deepEqual(external, []);
+      assert.deepEqual(errors, []);
+      console.log('Packaged PDF exports downloaded real NR and RS files and exercised unavailable, retry and season switching.');
+      return;
+    }
     if (bootstrapBackup) {
       await page.goto(base + '/admin/');
       await page.locator('#signInBtn').click();
@@ -1110,10 +1176,8 @@ async function main() {
       assert.equal(await workspace.getByLabel('Co-driver as printed', { exact: true }).inputValue(), 'Fictional New Codriver');
       await workspace.getByRole('button', { name: 'Review & publish' }).click();
       await workspace.getByText('Published classification PDF', { exact: true }).click();
-      await workspace.getByRole('button', { name: 'Load published classifications' }).click();
       const pdfChoice = workspace.getByLabel('Published event or round', { exact: true });
-      await pdfChoice.or(workspace.getByRole('alert')).or(workspace.getByText('No published classifications for this season and competition.')).first().waitFor();
-      assert.equal(await pdfChoice.count(), 1, await workspace.locator('details[open], [role="alert"]').allTextContents());
+      await pdfChoice.waitFor();
       assert.equal(await pdfChoice.inputValue(), 'R1');
       const pdf = page.waitForEvent('download', { timeout: 10000 });
       await workspace.getByRole('button', { name: 'Export Classification PDF' }).click();
@@ -1122,6 +1186,7 @@ async function main() {
       });
       assert.match(exported.suggestedFilename(), /\.pdf$/);
       assert.equal(await exported.failure(), null);
+      await workspace.getByRole('button', { name: 'Review & publish' }).click();
       const backupPaths = {
         site: 'data/site.json', people: 'data/people.json', membership_numbers: 'data/membership-numbers.json',
         v2_preparation: AI.preparationPath, season_2026: 'data/seasons/2026/season.json',

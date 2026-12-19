@@ -10,7 +10,7 @@
   var MI = window.NRMembershipIdentifiers;
   var ROOT = document.getElementById('admin');
   var ADMIN_ASSET_QUERY = document.currentScript ? new URL(document.currentScript.src, document.baseURI).search : '';
-  var V2_HOST_CONTRACT = 'nrrally-v2-host-31';
+  var V2_HOST_CONTRACT = 'nrrally-v2-host-32';
   var SITE = 'data/site.json', PEOPLE = 'data/people.json', MEMBERSHIP_NUMBERS = 'data/membership-numbers.json',
     PREPARATION = 'data/v2-preparation.json';
   function seasonPath(y) { return 'data/seasons/' + y + '/season.json'; }
@@ -586,13 +586,20 @@
           return true;
         } finally { reviewInProgress = false; }
       },
+      pdfSeasons: function (contract) {
+        requirePdfHost(contract);
+        return years();
+      },
       publishedPdfChoices: async function (year, mode, contract) {
         requirePdfScope(year, mode, contract);
         var snapshot = await pdfPublished(year, version, user);
         read();
-        return pdfChoices(snapshot, mode).filter(function (item) {
-          return item.display && item.display.published && item.display.rows.length;
-        }).map(function (item) { return { id: item.id, name: item.display.name }; });
+        return pdfChoices(snapshot, mode).map(function (item) {
+          var display = item.display;
+          return { id: item.id, name: display && display.name || item.id,
+            status: display && display.state || 'Unavailable',
+            available: !!(display && display.published && display.rows.length) };
+        });
       },
       downloadPublishedPdf: async function (year, mode, id, contract) {
         requirePdfScope(year, mode, contract);
@@ -703,10 +710,14 @@
         go(destination);
       }
     };
-    function requirePdfScope(year, mode, contract) {
-      if (contract !== V2_HOST_CONTRACT || years().indexOf(year) < 0 ||
-          mode !== 'nr' && mode !== 'rs') throw new Error('Choose a working season and competition for the published export.');
+    function requirePdfHost(contract) {
+      if (contract !== V2_HOST_CONTRACT) throw new Error('The workspace and admin versions do not match. Reload the admin.');
       read();
+    }
+    function requirePdfScope(year, mode, contract) {
+      requirePdfHost(contract);
+      if (years().indexOf(year) < 0 || mode !== 'nr' && mode !== 'rs')
+        throw new Error('Choose a working season and competition for the published export.');
     }
     function openUtility(selectedYear, contract, view) {
       checkReview(contract);
