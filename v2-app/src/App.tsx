@@ -11,6 +11,7 @@ import Recovery from './Recovery';
 import LinkedRounds from './LinkedRounds';
 import Publication from './Publication';
 import PdfExports from './PdfExports';
+import AdminGuide from './AdminGuide';
 import type { PublicationActions } from '../server/browser-admin.cjs';
 import { competition, competitionLabel } from './competition';
 import type { FictionalDraftAccess } from './SyntheticDraftBackup';
@@ -1320,6 +1321,9 @@ export default function App({ draftAccess, administration }: {
         {administration && <button type="button" className={page === 'pdf-exports' ? 'nav-item active' : 'nav-item'}
           aria-current={page === 'pdf-exports' ? 'page' : undefined} disabled={busy}
           onClick={() => { setPdfMode('rs'); setPage('pdf-exports'); }}>PDF exports</button>}
+        {administration && <button type="button" className={page === 'admin-guide' ? 'nav-item active' : 'nav-item'}
+          aria-current={page === 'admin-guide' ? 'page' : undefined} disabled={busy || Boolean(pending)}
+          onClick={() => setPage('admin-guide')}>Admin guide</button>}
       </nav>
       {administration ? <div className="stack">
         <Button disabled={busy || Boolean(pending)} onClick={() => setPage('publication')}>Review & publish</Button>
@@ -1375,6 +1379,10 @@ export default function App({ draftAccess, administration }: {
           </div>)}</div>
         </Card>}
         {page === 'overview' && <Overview ctx={ctx} navigate={setPage} />}
+        {page === 'admin-guide' && administration && <AdminGuide onNavigate={destination => {
+          if (destination === 'pdf-exports') setPdfMode('rs');
+          setPage(destination);
+        }} />}
         {page === 'publication' && administration &&
           <Publication actions={administration.publication} disabled={ctx.busy} onBusy={setBusy} refresh={refresh}
             openPdfExports={() => {

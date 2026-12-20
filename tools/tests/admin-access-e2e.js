@@ -279,6 +279,63 @@ async function main() {
       assert.equal(await page.locator('#demoBtn, .adm-main, .demo-bar, .adm-nav').count(), 0);
       assert.ok(await page.locator('.site-disclosure').isVisible());
     };
+    if (process.env.NRR_V2_GUIDE_ONLY === '1') {
+      await page.goto(base + '/assets/admin-v2/admin.html');
+      await page.getByText('Open v2 from the signed-in admin.', { exact: false }).waitFor();
+      assert.equal(await page.getByRole('heading', { name: 'Admin guide' }).count(), 0);
+      for (const width of [320, 1440]) for (const colorScheme of ['light', 'dark']) {
+        await page.setViewportSize({ width, height: 900 });
+        await page.emulateMedia({ colorScheme });
+        await page.goto(base + '/admin/');
+        await signin();
+        assert.equal(await page.getByRole('button', { name: 'Admin guide', exact: true }).count(), 0);
+        await page.locator('#signInBtn').click();
+        const workspace = page.frameLocator('#adminV2Frame');
+        const guide = workspace.getByRole('button', { name: 'Admin guide', exact: true });
+        await guide.focus();
+        await page.keyboard.press('Enter');
+        await workspace.getByRole('heading', { name: 'Admin guide', exact: true }).waitFor();
+        assert.equal(await workspace.locator('html').getAttribute('data-theme'), colorScheme);
+        assert.equal(await workspace.locator('html').evaluate(node => node.scrollWidth <= node.clientWidth), true);
+        const search = workspace.getByRole('searchbox', { name: 'Search the admin guide' });
+        await search.fill('installed off-world equipment');
+        await workspace.getByText('No matching topics.', { exact: false }).waitFor();
+        await search.fill('every review gate');
+        const topics = workspace.getByRole('navigation', { name: 'Guide topics' });
+        const gate = topics.getByRole('button', { name: '2. Understand every review gate' });
+        await gate.focus();
+        await page.keyboard.press('Space');
+        const target = workspace.getByRole('heading', { name: '2. Understand every review gate' });
+        await workspace.locator('h2:focus').filter({ hasText: 'Understand every review gate' }).waitFor();
+        assert.equal(await target.count(), 1);
+        await workspace.getByText('Choose Stage reviewed changes only once', { exact: false }).waitFor();
+        await workspace.getByRole('button', { name: 'Open Review & publish', exact: true }).click();
+        await workspace.getByRole('heading', { name: 'Review & publish', exact: true }).waitFor();
+        await workspace.getByText('There are no staged changes.', { exact: false }).waitFor();
+        if (width === 1440) {
+          for (const [topic, label, expected] of [
+            ['3. Create and select a season and competition', 'Season & rallies', 'Season & rallies'],
+            ['4. Competitors, identities, cars and vehicles', 'People & vehicles', 'People & vehicles'],
+            ['6. Official entry lists, draft crews and participation', 'Entries & timing', 'Timing sheet'],
+            ['8. Timing edits, penalties, cancellations and finality', 'Results & standings', 'Results & standings'],
+            ['11. Publish, inspect the website and export PDFs', 'PDF exports', 'PDF exports'],
+            ['12. Maintain site content and noticeboards', 'Content & recovery', 'Site text and contact']
+          ]) {
+            await guide.click();
+            await topics.getByRole('button', { name: topic, exact: true }).click();
+            await workspace.getByRole('button', { name: `Open ${label}`, exact: true }).click();
+            await workspace.getByRole('heading', { name: expected, exact: true }).first().waitFor();
+          }
+        }
+        await workspace.getByRole('button', { name: 'Sign out', exact: true }).click();
+        await signin();
+      }
+      assert.deepEqual(writes, []);
+      assert.deepEqual(external, []);
+      assert.deepEqual(errors, []);
+      console.log('Authenticated guide: keyboard, search, seven workspace destinations, mobile/desktop and both themes; no writes.');
+      return;
+    }
     if (pdfOnly) {
       await page.clock.setFixedTime(new Date('2027-01-05T10:00:00Z'));
       await page.goto(base + '/admin/');
@@ -339,6 +396,9 @@ async function main() {
       await page.locator('#signInBtn').click();
       const workspace = page.frameLocator('#adminV2Frame');
       await workspace.getByText('First-time setup:', { exact: false }).waitFor();
+      await workspace.getByRole('button', { name: 'Admin guide', exact: true }).click();
+      await workspace.getByRole('heading', { name: 'Admin guide', exact: true }).waitFor();
+      await workspace.getByRole('button', { name: 'Open first-time setup review' }).click();
       await workspace.getByText('Restore a protected working backup', { exact: true }).click();
       await workspace.getByLabel('Working backup file', { exact: true }).setInputFiles({
         name: 'synthetic-bootstrap.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(bootstrapBackup))

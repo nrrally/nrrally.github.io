@@ -113,6 +113,15 @@ the new 192px PNG and that its dimensions are correct. The existing public and a
 browser suites also assert their respective icon paths. The icon is a square crop of
 `assets/official-logo.jpg`; inspect it at browser-tab size as well as full size.
 
+## In-app admin guide
+
+After building the admin package, set `NRR_V2_GUIDE_ONLY=1` and run
+`node tools/tests/admin-access-e2e.js` with the external Playwright setup.
+It checks signed-out and detached-frame access, search and keyboard operation,
+workspace shortcuts, and 320px and 1440px viewports in light and dark. It
+intercepts provider traffic and expects no writes. `NRR_V2_BOOTSTRAP_ONLY=1`
+also checks that the guide can return to the existing first-time restore flow.
+
 ## Admin classification PDF
 
 `node --test tools/tests/classification-pdf.test.js` checks published source timing,

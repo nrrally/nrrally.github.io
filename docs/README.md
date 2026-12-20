@@ -23,6 +23,10 @@ it does not document the v2 simple points profile.
 The v2 code release includes a **PDF exports** menu in the admin that exports
 published classifications only; see
 [the export instructions](data-entry-guide.md#classification-pdf-export).
+**Admin guide** in the signed-in v2 workspace walks through the operating
+workflows, with a topic search and screen shortcuts. It is not a public-site
+page. Its static instructions ship in the public admin bundle; never include
+private results, identifiers, backup locations or access instructions there.
 The **Entries received** extension displays independently maintained RS
 entries inside the shared Classification tab before a result exists, then retains
 them separately after results. Its empty-entry code release is deployed;

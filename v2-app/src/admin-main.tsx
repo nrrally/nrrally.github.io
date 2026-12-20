@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import App from './App';
+import AdminGuide from './AdminGuide';
 import Publication from './Publication';
 import { Button } from './ui';
 import { installAdminTransport } from './api';
@@ -75,11 +76,16 @@ function FirstSetup({ host, actions, app }: { host: AdminHost; actions: Publicat
   const [busy, setBusy] = useState(false);
   const [ready, setReady] = useState(false);
   const [open, setOpen] = useState(false);
+  const [guide, setGuide] = useState(false);
   if (open) return app;
   return <main className="app-content stack">
-    <p>First-time setup: restore a protected backup, inspect the staged data, then publish to initialize the site.</p>
-    <Publication actions={actions} disabled={busy} onBusy={setBusy}
-      refresh={async () => { setReady(!host.needsSetup(ADMIN_HOST_CONTRACT)); }} />
-    {ready && <div><Button disabled={busy} onClick={() => setOpen(true)}>Open admin workspace</Button></div>}
+    {guide && <AdminGuide bootstrap onBack={() => setGuide(false)} onNavigate={() => setGuide(false)} />}
+    <div hidden={guide}>
+      <p>First-time setup: restore a protected backup, inspect the staged data, then publish to initialize the site.</p>
+      <div><Button type="button" disabled={busy} onClick={() => setGuide(true)}>Admin guide</Button></div>
+      <Publication actions={actions} disabled={busy} onBusy={setBusy}
+        refresh={async () => { setReady(!host.needsSetup(ADMIN_HOST_CONTRACT)); }} />
+      {ready && <div><Button disabled={busy} onClick={() => setOpen(true)}>Open admin workspace</Button></div>}
+    </div>
   </main>;
 }

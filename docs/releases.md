@@ -6,6 +6,31 @@ Update this file **before every push**, together with affected documentation.
 After an approved deployment, verify its actual SHA/status and record that separately.
 Do not put private History identifiers, account identities, property IDs or backups here.
 
+## V2 Admin guide — 2026-12-20 release
+
+The approved code-only push to `main` adds **Admin guide** to the signed-in v2
+workspace and first-time setup. It adds a searchable topic list and shortcuts
+to existing screens, from restore and season setup through entries, timing,
+scoring, linking, publication, PDF exports and History. It explicitly
+distinguishes preview, staging, private save and public publication. No existing
+admin process, scoring behavior, provider rule, Firebase data or public reader
+changes. No migration. GitHub Pages serves the static guide text in the admin
+bundle; authentication gates the rendered interface, not the bundle bytes.
+
+Pre-push validation: TypeScript, both production builds, the packaged fictional
+guide browser check and the existing packaged season and first-time setup
+rehearsals. The guide check covers keyboard navigation, search, workspace
+shortcuts and light/dark mobile and desktop layouts without writes.
+The signed-in guide is verified against fictional data, not a live admin account.
+
+Coordinated shell cache version: `v2-10`; host/frame contract remains
+`nrrally-v2-host-32`. Retire old tabs after deployment. For guide-only rollback,
+restore the matching shell and admin package from the previous release. No
+database rollback is needed; earlier v2 compatibility limits below still apply.
+The unchanged baseline code bundle and protected pre-release Firestore
+inventory were verified. The Firestore backup excludes Auth, photos, indexes
+and provider configuration.
+
 ## V2 classification PDF exports — 2026-12-19 release
 
 The approved code-only push to `main` gives v2 a dedicated **PDF exports** page

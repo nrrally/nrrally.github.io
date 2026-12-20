@@ -2,7 +2,12 @@
 
 ## V2 admin workflow
 
-The isolated structural-correction repair retains the previous manual link and
+After signing in, use **Admin guide** in the v2 sidebar (also available from
+first-time setup). It has a searchable contents list and shortcuts to the
+workspace screens. Start with **Understand every review gate** for the difference
+between previewing, staging, saving privately and publishing.
+
+The deployed structural-correction repair retains the previous manual link and
 its original observations in protected working source archives when you choose
 **Unlink this RS round**. After that explicit reviewed publication, you can add
 an independent RS stage with times, retaining valid event and existing-stage
@@ -10,7 +15,7 @@ adjustments, then review a new NR-master link. The new link has its own reviewed
 baseline; original observations remain recoverable from the current protected
 working backup. Already-final results need renewed finality confirmation.
 General stage/crew removal and decisions referring to cancelled stages remain
-separate limits. This repair is not yet in the existing fictional preview or live site.
+separate limits.
 
 1. Close old admin tabs and sign in at `/admin/`. V2 opens automatically when
    working data exists. A conflicting or changed revision
